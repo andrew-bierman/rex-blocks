@@ -17,7 +17,7 @@ pub struct Slice<'a> {
 /// A prompt ends in a symbol word (`$`, `%`, `#`, `>`, `❯`, `✗`, or `~/a$`), not
 /// in a plain word. The symbol can change with the last exit status, so it is
 /// not learned from one line.
-fn prompt_symbol(word: &str) -> bool {
+pub fn prompt_symbol(word: &str) -> bool {
     word.chars()
         .last()
         .is_some_and(|c| !c.is_alphanumeric() && !"/._-~,;:".contains(c))

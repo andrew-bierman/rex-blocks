@@ -108,22 +108,60 @@ impl Rex {
     /// when it is exactly the empty prompt plus the command. Anything else
     /// (vi mode, wrapped line, right-side prompt) clears the line and refuses.
     pub fn rerun(&self, block: &str, cmd: &str) -> Result<()> {
+        self.stage(block, cmd)?;
+        self.write(block, "\r")
+    }
+
+    /// Type `cmd` at the pane's prompt without Enter, after the same busy check,
+    /// clear and read-back as `rerun`. Used by the picker so it never types into
+    /// a running program or appends to half-typed text.
+    pub fn type_command(&self, block: &str, cmd: &str) -> Result<()> {
+        if let PaneState::Busy(why) = self.pane_state(block)? {
+            bail!("not typing: {why}");
+        }
+        self.stage(block, cmd)
+    }
+
+    /// Clear the line, check it is an empty prompt, type `cmd`, verify it.
+    fn stage(&self, block: &str, cmd: &str) -> Result<()> {
         const CLEAR: &str = "\u{5}\u{15}";
         self.write(block, CLEAR)?;
         std::thread::sleep(SETTLE);
         let blank = self.prompt_line(block)?;
+        if !looks_like_empty_prompt(&blank) {
+            bail!(
+                "not typing: the line did not clear to an empty shell prompt \
+                 (vi mode, a continuation prompt, or a non-readline shell)"
+            );
+        }
         self.write(block, cmd)?;
         std::thread::sleep(SETTLE);
         let typed = self.prompt_line(block)?;
         if !typed_matches(&blank, &typed, cmd) {
             let _ = self.write(block, CLEAR);
             bail!(
-                "not re-running: the prompt line did not read back as the command alone \
+                "not typing: the prompt line did not read back as the command alone \
                  (vi mode, a wrapped or long command, or a right-side prompt); line cleared"
             );
         }
-        self.write(block, "\r")
+        Ok(())
     }
+}
+
+/// After clearing, the line must end in a prompt symbol (so leftover text such
+/// as `echo PARTIAL` is not part of the "blank") and must not be a shell
+/// continuation prompt (`>`, `dquote>`, `heredoc>`), where Enter would feed the
+/// command into an open construct.
+pub fn looks_like_empty_prompt(blank: &str) -> bool {
+    let Some(last) = blank.split_whitespace().last() else {
+        return false;
+    };
+    let continuation = last == ">"
+        || (last.ends_with('>')
+            && last[..last.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_alphabetic()));
+    crate::slice::prompt_symbol(last) && !continuation
 }
 
 /// Time for the shell to echo what was written before the screen is read.
@@ -181,6 +219,21 @@ mod tests {
         // a prompt that moved or a wrapped line does not match either
         assert!(!typed_matches("~/a $", "hi", "echo hi"));
         assert!(!typed_matches("~/a $", "~/b $ echo hi", "echo hi"));
+    }
+
+    #[test]
+    fn blank_must_be_an_empty_prompt() {
+        assert!(looks_like_empty_prompt("~/a $"));
+        assert!(looks_like_empty_prompt("user@h ~/a % "));
+        assert!(looks_like_empty_prompt("❯"));
+        // leftover text survived the clear and became part of the "blank"
+        assert!(!looks_like_empty_prompt("~/a $ echo PARTIAL"));
+        assert!(!looks_like_empty_prompt(""));
+        // continuation prompts
+        assert!(!looks_like_empty_prompt(">"));
+        assert!(!looks_like_empty_prompt("> "));
+        assert!(!looks_like_empty_prompt("dquote>"));
+        assert!(!looks_like_empty_prompt("heredoc> "));
     }
 
     #[test]

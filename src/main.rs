@@ -72,9 +72,13 @@ struct Args {
     agent: bool,
     /// With --list: one JSON object per line (id, cmd, cwd, exit, actor, snippet_line) for
     /// scripts that type a command at a prompt. Commands with control characters or
-    /// newlines are left out, since typing them would act as keystrokes.
+    /// newlines, and commands the hook truncated, are left out.
     #[arg(long)]
     json: bool,
+    /// Type CMD at the origin pane's prompt without Enter, then exit. Refuses when a
+    /// program is running or the line cannot be cleared and read back (used by blocks_pick).
+    #[arg(long, value_name = "CMD")]
+    type_command: Option<String>,
     /// With --list: keep only the newest N matches.
     #[arg(long)]
     limit: Option<usize>,
@@ -83,6 +87,12 @@ struct Args {
 fn main() -> Result<()> {
     let args = Args::parse();
     let ledger = args.ledger.clone().unwrap_or_else(ledger::default_path);
+    if let Some(cmd) = &args.type_command {
+        if cmd.chars().any(char::is_control) {
+            bail!("not typing: the command contains control characters");
+        }
+        return Rex::new(args.rex.clone(), args.session.clone()).type_command(&args.origin, cmd);
+    }
     if args.list {
         return list(&args, &ledger);
     }
@@ -95,13 +105,22 @@ fn main() -> Result<()> {
     result
 }
 
-fn for_origin(entries: Vec<Entry>, origin: &str) -> Vec<Entry> {
-    entries.into_iter().filter(|e| e.block == origin).collect()
+/// Block ids are session-scoped, so an entry that names a session must name this one.
+/// Entries without a session (old ledgers) are kept; nothing can be said about them.
+fn for_origin(entries: Vec<Entry>, origin: &str, session: &str) -> Vec<Entry> {
+    entries
+        .into_iter()
+        .filter(|e| e.block == origin && e.session.as_deref().is_none_or(|s| s == session))
+        .collect()
 }
 
 fn list(args: &Args, ledger: &Path) -> Result<()> {
     let mut l = Ledger::new(ledger);
-    let entries = for_origin(l.poll().context("read ledger")?, &args.origin);
+    let entries = for_origin(
+        l.poll().context("read ledger")?,
+        &args.origin,
+        &args.session,
+    );
     if l.stats().total() > 0 {
         eprintln!(
             "rex-blocks: skipped {} unreadable ledger lines",
@@ -116,6 +135,7 @@ fn list(args: &Args, ledger: &Path) -> Result<()> {
         .filter(|e| !args.failed || e.failed())
         .filter(|e| !args.agent || e.actor == ledger::Actor::Agent)
         .filter(|e| !args.json || !e.cmd.chars().any(char::is_control))
+        .filter(|e| !args.json || !e.cmd_truncated)
         .collect();
     if let Some(n) = args.limit {
         shown.drain(..shown.len().saturating_sub(n));
@@ -184,7 +204,7 @@ fn run(
         if rx.try_iter().count() > 0 || last_poll.elapsed() > Duration::from_secs(1) {
             last_poll = Instant::now();
             match tail.poll() {
-                Ok(new) => app.push(for_origin(new, &args.origin)),
+                Ok(new) => app.push(for_origin(new, &args.origin, &args.session)),
                 Err(e) => app.status = format!("ledger read failed: {e}"),
             }
             app.skipped = tail.stats().total();
@@ -301,4 +321,31 @@ fn copy(app: &mut App, text: Option<String>, args: &Args) -> Result<()> {
         io::stdout().flush()?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(session: Option<&str>, block: &str) -> Entry {
+        let s = session.map_or(String::new(), |s| format!(r#","session":"{s}""#));
+        let l = format!(r#"{{"ts":1.0,"cmd":"x","rex_block":"{block}"{s}}}"#);
+        ledger::parse_line(&l).expect("parse")
+    }
+
+    #[test]
+    fn same_block_id_in_another_session_is_dropped() {
+        let es = vec![
+            entry(Some("session:1"), "block:01"),
+            entry(Some("session:2"), "block:01"),
+            entry(None, "block:01"),
+            entry(Some("session:1"), "block:02"),
+        ];
+        let kept = for_origin(es, "block:01", "session:1");
+        assert_eq!(kept.len(), 2);
+        assert!(
+            kept.iter()
+                .all(|e| e.session.as_deref() != Some("session:2"))
+        );
+    }
 }

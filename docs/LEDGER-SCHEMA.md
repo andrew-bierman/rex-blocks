@@ -56,7 +56,7 @@ head of a large file were left out, the header shows `(older history not loaded)
 | `dur_ms` | number | no | Duration in ms, used when `end` is absent: `end = ts + dur_ms / 1000`. |
 | `exit` | integer | no | Exit status. |
 | `cwd`, `host` | string | no | Display only. |
-| `rex_session` or `session` | string | no | Session id. Not used for filtering. |
+| `rex_session` or `session` | string | no | Session id. Block ids are session-scoped, so entries naming a different session than the sidecar's are dropped; entries without one are kept. |
 | `actor` | `"human"` / `"agent"` | no | Anything else reads as unknown. Drives the agent-only filter. |
 | `snippet` | string | no | Output at command end. ANSI is stripped, control characters dropped, capped at 16 KiB (`snippet_truncated` is then set). |
 | `snippet_truncated` | boolean | no | The writer (or the reader's cap) cut the snippet. |
