@@ -7,7 +7,7 @@ use ratatui::{
     layout::{Constraint, Layout},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
 
 use crate::app::{App, Mode, Source};
@@ -24,7 +24,7 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &View) {
     let [head, body, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Fill(1),
-        Constraint::Length(2),
+        Constraint::Length(3),
     ])
     .areas(f.area());
     f.render_widget(header(app, view), head);
@@ -182,6 +182,7 @@ fn footer(app: &mut App) -> Paragraph<'static> {
         ),
         Line::styled(hints, Style::new().dark_gray()),
     ])
+    .wrap(Wrap { trim: true })
 }
 
 fn short(id: &str) -> String {
