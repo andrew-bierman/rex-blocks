@@ -126,14 +126,15 @@ function M.setup(user)
     description = "Open the rex-blocks sidecar in a split next to this pane.",
     category = "Blocks",
     keywords = "blocks warp commands history ledger",
-    args = { block = "string?", binary = "string?", focus = "boolean?" },
+    args = { block = "string?", binary = "string?", ledger = "string?", focus = "boolean?" },
     run = function(ctx, args)
       -- [actions] ctx.block_id is the action's block, ctx.session_id its session.
       local origin = args.block or ctx.block_id
       if origin == nil then error("blocks_open: no origin block; pass block=ID", 0) end
       if ctx.session_id == nil then error("blocks_open: no session in ctx", 0) end
-      local o = merge(opts, { binary = args.binary })
-      if args.binary == nil then o.binary = opts.binary end
+      local o = merge(opts, {})
+      o.binary = args.binary or opts.binary
+      o.ledger = args.ledger or opts.ledger
       -- [scripts] rex.session.new_split{...} with a rex.layout.block command; [lua-ref] same.
       local split, err = rex.session.new_split{
         anchor_id = origin,

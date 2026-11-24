@@ -38,7 +38,10 @@ mod tests {
 
     #[test]
     fn slices_up_to_next_prompt() {
-        assert_eq!(slice_after_command(CAP, "seq 1 3").unwrap(), ["1", "2", "3"]);
+        assert_eq!(
+            slice_after_command(CAP, "seq 1 3").unwrap(),
+            ["1", "2", "3"]
+        );
         assert_eq!(slice_after_command(CAP, "echo hi").unwrap(), ["hi"]);
         assert!(slice_after_command(CAP, "false").unwrap().is_empty());
     }
@@ -57,6 +60,9 @@ mod tests {
 
     #[test]
     fn no_prompt_token_takes_the_rest() {
-        assert_eq!(slice_after_command("ls\na\nb\n\n", "ls").unwrap(), ["a", "b"]);
+        assert_eq!(
+            slice_after_command("ls\na\nb\n\n", "ls").unwrap(),
+            ["a", "b"]
+        );
     }
 }

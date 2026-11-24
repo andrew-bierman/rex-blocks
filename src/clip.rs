@@ -28,11 +28,17 @@ pub fn osc52(text: &str) -> Vec<u8> {
 /// Returns a status line describing exactly what was done.
 pub fn copy(text: &str, out: &mut impl Write, use_wl_copy: bool) -> Result<String> {
     if text.len() > MAX_BYTES {
-        bail!("{} bytes is too large to copy over OSC 52 (limit {MAX_BYTES})", text.len());
+        bail!(
+            "{} bytes is too large to copy over OSC 52 (limit {MAX_BYTES})",
+            text.len()
+        );
     }
     out.write_all(&osc52(text))?;
     out.flush()?;
-    let mut status = format!("sent {} bytes via OSC 52 (may not reach clipboard; client-dependent)", text.len());
+    let mut status = format!(
+        "sent {} bytes via OSC 52 (may not reach clipboard; client-dependent)",
+        text.len()
+    );
     if use_wl_copy {
         wl_copy(text)?;
         status.push_str(" + wl-copy");
@@ -45,7 +51,11 @@ fn wl_copy(text: &str) -> Result<()> {
         .stdin(Stdio::piped())
         .spawn()
         .context("run wl-copy")?;
-    child.stdin.take().context("wl-copy stdin")?.write_all(text.as_bytes())?;
+    child
+        .stdin
+        .take()
+        .context("wl-copy stdin")?
+        .write_all(text.as_bytes())?;
     child.wait()?;
     Ok(())
 }

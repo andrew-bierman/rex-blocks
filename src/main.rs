@@ -92,7 +92,10 @@ fn for_origin(entries: Vec<Entry>, origin: &str) -> Vec<Entry> {
 }
 
 fn list(args: &Args, ledger: &PathBuf) -> Result<()> {
-    let entries = for_origin(Tailer::new(ledger).poll().context("read ledger")?, &args.origin);
+    let entries = for_origin(
+        Tailer::new(ledger).poll().context("read ledger")?,
+        &args.origin,
+    );
     for e in entries
         .iter()
         .filter(|e| !args.failed || e.failed())
@@ -133,7 +136,11 @@ fn run(
     let tail_note = format!(
         "{} ({})",
         ledger_path.display(),
-        if _watcher.is_some() { "watching" } else { "polling" }
+        if _watcher.is_some() {
+            "watching"
+        } else {
+            "polling"
+        }
     );
     let mut last_poll = Instant::now() - Duration::from_secs(10);
     loop {
@@ -144,11 +151,22 @@ fn run(
                 Err(e) => app.status = format!("ledger read failed: {e}"),
             }
         }
-        term.draw(|f| ui::draw(f, app, &ui::View { origin: &args.origin, tail_note: &tail_note }))?;
+        term.draw(|f| {
+            ui::draw(
+                f,
+                app,
+                &ui::View {
+                    origin: &args.origin,
+                    tail_note: &tail_note,
+                },
+            )
+        })?;
         if !event::poll(Duration::from_millis(250))? {
             continue;
         }
-        let Event::Key(key) = event::read()? else { continue };
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
         if key.kind != KeyEventKind::Press {
             continue;
         }
@@ -164,7 +182,13 @@ fn run(
     }
 }
 
-fn apply(effect: Effect, app: &mut App, args: &Args, rex: &Rex, bm_path: Option<&std::path::Path>) -> Result<()> {
+fn apply(
+    effect: Effect,
+    app: &mut App,
+    args: &Args,
+    rex: &Rex,
+    bm_path: Option<&std::path::Path>,
+) -> Result<()> {
     match effect {
         Effect::None | Effect::Quit => {}
         Effect::Jump => {
@@ -181,7 +205,9 @@ fn apply(effect: Effect, app: &mut App, args: &Args, rex: &Rex, bm_path: Option<
             copy(app, cmd, args)?;
         }
         Effect::CopyOutput => {
-            let whole_pane = app.mode == Mode::Detail && app.source == Source::Live && !matches!(args.capture_format, CaptureFormat::Text);
+            let whole_pane = app.mode == Mode::Detail
+                && app.source == Source::Live
+                && !matches!(args.capture_format, CaptureFormat::Text);
             let text = if whole_pane {
                 Some(rex.capture(&args.origin, args.capture_format.as_str())?)
             } else {
@@ -200,7 +226,8 @@ fn apply(effect: Effect, app: &mut App, args: &Args, rex: &Rex, bm_path: Option<
             PaneState::Busy(why) => bail!("not re-running: {why}"),
         },
         Effect::LoadLive => {
-            let Some((id, cmd)) = app.selected_entry().map(|e| (e.id.clone(), e.cmd.clone())) else {
+            let Some((id, cmd)) = app.selected_entry().map(|e| (e.id.clone(), e.cmd.clone()))
+            else {
                 return Ok(());
             };
             let lines = rex
@@ -211,7 +238,10 @@ fn apply(effect: Effect, app: &mut App, args: &Args, rex: &Rex, bm_path: Option<
                         .map(|l| l.into_iter().map(str::to_owned).collect())
                         .ok_or_else(|| "command not found in scrollback (scrolled out, alternate screen, or unrecognised prompt)".to_string())
                 });
-            app.live = Some(Live { entry_id: id, lines });
+            app.live = Some(Live {
+                entry_id: id,
+                lines,
+            });
         }
     }
     Ok(())

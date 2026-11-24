@@ -6,7 +6,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
@@ -75,13 +75,9 @@ fn is_junk(cmd: &str) -> bool {
 /// Make captured output safe to draw: strip ANSI sequences, expand tabs and
 /// drop remaining control characters (a stray `\r` would corrupt the TUI).
 fn sanitize(s: &str) -> String {
-    strip_ansi_escapes::strip_str(s)
+    strip_ansi_escapes::strip_str(s.replace('\t', "    "))
         .chars()
-        .flat_map(|c| match c {
-            '\t' => "    ".chars().collect::<Vec<_>>(),
-            c if c.is_control() && c != '\n' => Vec::new(),
-            c => vec![c],
-        })
+        .filter(|c| !c.is_control() || *c == '\n')
         .collect()
 }
 
@@ -103,7 +99,9 @@ pub fn parse_line(line: &str) -> Option<Entry> {
             .unwrap_or_else(|| format!("{}@{:.6}", raw.rex_block, raw.ts)),
         ts: raw.ts,
         end: raw.end,
-        exit: raw.exit.map(|c| c.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
+        exit: raw
+            .exit
+            .map(|c| c.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
         cwd: raw.cwd,
         cmd: raw.cmd,
         host: raw.host,
@@ -157,10 +155,6 @@ impl Tailer {
             skipping: false,
             cap,
         }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     fn reset(&mut self) {
@@ -279,7 +273,10 @@ mod tests {
     #[test]
     fn skips_junk_and_bad_lines() {
         assert!(parse_line("not json").is_none());
-        assert!(parse_line(r#"{"ts":1,"cmd":"x"}"#).is_none(), "no rex_block");
+        assert!(
+            parse_line(r#"{"ts":1,"cmd":"x"}"#).is_none(),
+            "no rex_block"
+        );
         assert!(parse_line(&line("PROMPT_COMMAND=__rl_precmd", "b", 1.0)).is_none());
         assert!(parse_line(&line("  ", "b", 1.0)).is_none());
     }
@@ -319,18 +316,29 @@ mod tests {
         let p = dir.path().join("l.jsonl");
         fs::write(
             &p,
-            format!("{}\n{{garbage\n{}\n", line("a", "b", 1.0), line("c", "b", 2.0)),
+            format!(
+                "{}\n{{garbage\n{}\n",
+                line("a", "b", 1.0),
+                line("c", "b", 2.0)
+            ),
         )
         .unwrap();
         let got = Tailer::new(&p).poll().unwrap();
-        assert_eq!(got.iter().map(|e| e.cmd.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+        assert_eq!(
+            got.iter().map(|e| e.cmd.as_str()).collect::<Vec<_>>(),
+            ["a", "c"]
+        );
     }
 
     #[test]
     fn tail_resets_on_truncation_and_replacement() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("l.jsonl");
-        fs::write(&p, format!("{}\n{}\n", line("a", "b", 1.0), line("b", "b", 2.0))).unwrap();
+        fs::write(
+            &p,
+            format!("{}\n{}\n", line("a", "b", 1.0), line("b", "b", 2.0)),
+        )
+        .unwrap();
         let mut t = Tailer::new(&p);
         assert_eq!(t.poll().unwrap().len(), 2);
         // truncate in place to something shorter
@@ -342,7 +350,12 @@ mod tests {
         let q = dir.path().join("new.jsonl");
         fs::write(
             &q,
-            format!("{}\n{}\n{}\n", line("p", "b", 4.0), line("q", "b", 5.0), line("r", "b", 6.0)),
+            format!(
+                "{}\n{}\n{}\n",
+                line("p", "b", 4.0),
+                line("q", "b", 5.0),
+                line("r", "b", 6.0)
+            ),
         )
         .unwrap();
         fs::rename(&q, &p).unwrap();
@@ -372,7 +385,11 @@ mod tests {
         let p = dir.path().join("l.jsonl");
         let wp = p.clone();
         let writer = std::thread::spawn(move || {
-            let mut f = fs::OpenOptions::new().create(true).append(true).open(wp).unwrap();
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(wp)
+                .unwrap();
             for i in 0..2000 {
                 let l = format!("{}\n", line(&format!("cmd{i}"), "b", i as f64));
                 // alternate whole-line and split writes
@@ -393,6 +410,10 @@ mod tests {
         writer.join().unwrap();
         seen.extend(t.poll().unwrap());
         assert_eq!(seen.len(), 2000);
-        assert!(seen.iter().enumerate().all(|(i, e)| e.cmd == format!("cmd{i}")));
+        assert!(
+            seen.iter()
+                .enumerate()
+                .all(|(i, e)| e.cmd == format!("cmd{i}"))
+        );
     }
 }
