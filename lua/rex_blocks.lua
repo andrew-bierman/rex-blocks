@@ -20,7 +20,7 @@ local SHELL = "com.superlogical.terminal.shell"
 
 local defaults = {
   binary = "rex-blocks",   -- sidecar executable (absolute path recommended)
-  ledger = nil,            -- ledger JSONL path; nil = sidecar default
+  ledger = nil,            -- ledger dir or JSONL file; nil = sidecar default
   direction = "horizontal",
   side = "after",
   ratio = 0.5,
@@ -28,7 +28,6 @@ local defaults = {
   wl_copy = false,         -- sidecar --wl-copy
   bind = nil,              -- optional key for blocks_open, e.g. "ctrl+b>B"
   pick_limit = 500,        -- most recent commands shown by blocks_pick
-  pick_bytes = 1048576,    -- how much of the ledger tail blocks_pick reads
 }
 
 local function merge(base, over)
@@ -60,59 +59,50 @@ function M.argv(opts, session, origin)
   return argv
 end
 
--- Build pick items from raw JSONL lines (newest first). Pure; never calls rex.ui.
--- Schema: docs/LEDGER-SCHEMA.md. Returns items, commands (id -> command text).
-function M.pick_items(lines, origin, limit, filter)
-  filter = filter or {}
+-- Build pick items from `rex-blocks --list --json` output lines (oldest first;
+-- shown newest first). The sidecar binary does all ledger parsing and
+-- filtering (schema, junk, control characters), so there is exactly one
+-- definition of what a ledger entry is. Pure; never calls rex.ui.
+-- Returns items, commands (id -> command text).
+function M.pick_items(lines, limit)
   local items, cmds = {}, {}
   for i = #lines, 1, -1 do
     if #items >= limit then break end
-    -- [scripts] rex.json.decode reads JSON; pcall because ledger lines may be torn or junk.
+    -- [scripts] rex.json.decode reads JSON; pcall because a stray line must not abort the picker.
     local ok, e = pcall(rex.json.decode, lines[i])
-    if ok and type(e) == "table" and e.rex_block == origin and type(e.cmd) == "string" then
-      local cmd = e.cmd
-      local junk = cmd:match("^%s*$") or cmd:find("^PROMPT_COMMAND=") or cmd:find("^__rl_")
-      -- Control characters would act as keystrokes when typed at the prompt.
-      local unsafe = cmd:find("%c")
-      local failed = type(e.exit) == "number" and e.exit ~= 0
-      if not junk and not unsafe
-          and (not filter.failed or failed)
-          and (not filter.agent or e.actor == "agent") then
-        local id = tostring(#items + 1)
-        local sub = e.cwd or ""
-        if type(e.snippet) == "string" then
-          local first = e.snippet:match("[^\n]+")
-          if first then sub = sub .. "  |  " .. first end
-        end
-        items[#items + 1] = {
-          id = id,
-          title = cmd,
-          subtitle = sub,
-          -- [actions] "Asking for a Choice": icon must be one of the listed names.
-          icon = "terminal",
-          detail = (e.exit == nil) and "" or (e.exit == 0 and "ok" or ("exit " .. tostring(e.exit))),
-        }
-        cmds[id] = cmd
-      end
+    if ok and type(e) == "table" and type(e.cmd) == "string" then
+      local id = tostring(#items + 1)
+      local sub = type(e.cwd) == "string" and e.cwd or ""
+      if type(e.snippet_line) == "string" then sub = sub .. "  |  " .. e.snippet_line end
+      items[#items + 1] = {
+        id = id,
+        title = e.cmd,
+        subtitle = sub,
+        -- [actions] "Asking for a Choice": icon must be one of the listed names.
+        icon = "terminal",
+        detail = (type(e.exit) ~= "number") and "" or (e.exit == 0 and "ok" or ("exit " .. tostring(e.exit))),
+      }
+      cmds[id] = e.cmd
     end
   end
   return items, cmds
 end
 
--- Last `max_bytes` of a file as lines. The first line is dropped when the read
--- started mid-file. [lua-ref] Lua 5.1 io library is available (io.popen is not).
-local function read_tail(path, max_bytes)
-  local f, err = io.open(path, "rb")
-  if not f then return nil, err end
-  local size = f:seek("end")
-  local start = math.max(0, size - max_bytes)
-  f:seek("set", start)
-  local data = f:read("*a") or ""
-  f:close()
-  local lines = {}
-  for line in data:gmatch("[^\n]+") do lines[#lines + 1] = line end
-  if start > 0 then table.remove(lines, 1) end
-  return lines
+-- Argv for `rex-blocks --list --json`. Pure.
+function M.list_argv(opts, session, origin, args)
+  local argv = { opts.binary, "--list", "--json", "--session", session, "--origin", origin,
+    "--limit", tostring(opts.pick_limit) }
+  local ledger = expand_home(args.ledger or opts.ledger)
+  if ledger then argv[#argv + 1] = "--ledger"; argv[#argv + 1] = ledger end
+  if args.failed then argv[#argv + 1] = "--failed" end
+  if args.agent then argv[#argv + 1] = "--agent" end
+  return argv
+end
+
+-- Why a pick returned nothing: only "cancelled" is the user's own doing.
+-- [lua-ref] rex.ui.pick returns nil plus a reason (timeout, no_client, unsupported, failed).
+function M.pick_failed(reason)
+  return reason ~= nil and reason ~= "cancelled"
 end
 
 function M.setup(user)
@@ -162,21 +152,28 @@ function M.setup(user)
     run = function(ctx, args)
       local origin = args.block or ctx.block_id
       if origin == nil then error("blocks_pick: no origin block; pass block=ID", 0) end
-      local path = expand_home(args.ledger or opts.ledger)
-      if path == nil then error("blocks_pick: set ledger in setup{} or pass ledger=PATH", 0) end
-      local lines, err = read_tail(path, opts.pick_bytes)
-      if lines == nil then error("blocks_pick: cannot read ledger: " .. tostring(err), 0) end
-      local items, cmds = M.pick_items(lines, origin, opts.pick_limit,
-        { failed = args.failed, agent = args.agent })
+      if ctx.session_id == nil then error("blocks_pick: no session in ctx", 0) end
+      -- [scripts] rex.exec runs a program with no shell and returns { ok, code, stdout, stderr }.
+      local r, xerr = rex.exec(M.list_argv(opts, ctx.session_id, origin, args), { timeout = 10 })
+      if r == nil then error("blocks_pick: cannot run " .. tostring(opts.binary) .. ": " .. tostring(xerr), 0) end
+      if not r.ok then error("blocks_pick: " .. tostring(opts.binary) .. " failed: " .. tostring(r.stderr), 0) end
+      local lines = {}
+      for line in r.stdout:gmatch("[^\n]+") do lines[#lines + 1] = line end
+      local items, cmds = M.pick_items(lines, opts.pick_limit)
       if #items == 0 then
         -- [lua-ref] rex.log(level, message)
         rex.log("info", "blocks_pick: no recorded commands for " .. origin)
         return { count = 0 }
       end
-      -- [actions] rex.ui.pick shows a list in the palette and returns the item id;
-      -- prompts only work inside an action (UNTESTED: needs a connected Rex app).
-      local id = rex.ui.pick{ title = "Blocks", placeholder = "Filter commands", items = items }
-      if id == nil then return end
+      -- [actions] rex.ui.pick shows a list in the palette and returns the item id, or nil
+      -- plus a reason; prompts only work inside an action (UNTESTED: needs a connected Rex app).
+      local id, reason = rex.ui.pick{ title = "Blocks", placeholder = "Filter commands", items = items }
+      if id == nil then
+        if M.pick_failed(reason) then
+          rex.log("warn", "blocks_pick: prompt did not complete: " .. tostring(reason))
+        end
+        return { cancelled = true, reason = reason }
+      end
       -- [api] block.method calls a block method; `write` types text like the user
       -- (no newline, so the command is not run). UNTESTED end to end.
       local _, werr = rex.call("block.method", {
