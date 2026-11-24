@@ -24,7 +24,7 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &View) {
     let [head, body, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Fill(1),
-        Constraint::Length(3),
+        Constraint::Length(4),
     ])
     .areas(f.area());
     f.render_widget(header(app, view), head);
@@ -66,13 +66,18 @@ fn header<'a>(app: &mut App, view: &View) -> Paragraph<'a> {
         format!("  {}", view.tail_note),
         Style::new().dark_gray(),
     ));
+    for note in app.notes() {
+        spans.push(Span::styled(format!("  {note}"), Style::new().yellow()));
+    }
     Paragraph::new(Line::from(spans))
 }
 
 fn list(f: &mut Frame, app: &mut App, area: ratatui::layout::Rect) {
     let vis = app.visible();
     if vis.is_empty() {
-        let msg = if app.entries.is_empty() {
+        let msg = if app.entries.is_empty() && app.skipped > 0 {
+            "No readable commands for this pane. The ledger has lines this version cannot read (see header)."
+        } else if app.entries.is_empty() {
             "No commands recorded for this pane yet. Waiting for the ledger..."
         } else {
             "No blocks match the current filters."
@@ -143,7 +148,14 @@ fn detail(f: &mut Frame, app: &mut App, area: ratatui::layout::Rect) {
     let Some(e) = app.selected_entry().cloned() else {
         return;
     };
+    let repeated = app
+        .live
+        .as_ref()
+        .is_some_and(|l| l.entry_id == e.id && l.repeated);
     let label = match source {
+        Source::Live if repeated => {
+            "live capture (heuristic; command ran more than once, showing the last)"
+        }
         Source::Snippet if e.snippet_truncated => "ledger snippet (truncated)",
         Source::Snippet => "ledger snippet",
         Source::Live => "live capture (heuristic: sliced from pane scrollback)",
@@ -166,11 +178,19 @@ fn footer(app: &mut App) -> Paragraph<'static> {
     let hints = match app.mode {
         Mode::Search => "type to filter · Enter keep · Esc clear".to_string(),
         Mode::ConfirmRerun => {
-            let cmd = app.selected_entry().map(|e| e.cmd.clone()).unwrap_or_default();
+            let (cmd, cwd) = app
+                .selected_entry()
+                .map(|e| (e.cmd.clone(), e.cwd.clone().unwrap_or_else(|| "unknown".into())))
+                .unwrap_or_default();
             return Paragraph::new(vec![
                 Line::styled(format!("Re-run `{cmd}` in the origin pane?"), Style::new().yellow().bold()),
+                Line::styled(
+                    format!("It runs in the pane's CURRENT directory, not the recorded one ({cwd}); any text already typed at the prompt is cleared first."),
+                    Style::new().yellow(),
+                ),
                 Line::raw("y/Enter confirm · any other key cancel"),
-            ]);
+            ])
+            .wrap(Wrap { trim: true });
         }
         Mode::Detail => "j/k scroll · Tab snippet/live · y copy output · Y copy cmd · r re-run · b star · o jump · Esc back · q quit".into(),
         Mode::List => "j/k move · Enter expand · / search · f failed · a agent · m starred · y/Y copy · r re-run · b star · o jump · q quit".into(),

@@ -1,14 +1,14 @@
-//! Ledger adapter: schema v1 parsing (docs/LEDGER-SCHEMA.md) and a live tailer.
+//! Ledger adapter: line parsing (docs/LEDGER-SCHEMA.md) and a live tailer over
+//! a single JSONL file or a directory of daily files.
 //!
-//! The sibling `rex-ledger` schema is not final, so everything the rest of the
-//! program knows about ledger lines goes through [`parse_line`]. Changing the
-//! on-disk format means changing only this file.
+//! Everything the rest of the program knows about ledger lines goes through
+//! [`parse_line_ex`]. Changing the on-disk format means changing only this file.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
-use serde::Deserialize;
+use serde_json::Value;
 
 /// Who ran the command. Only present when the ledger records it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -35,6 +35,8 @@ pub struct Entry {
     pub actor: Actor,
     pub snippet: Option<String>,
     pub snippet_truncated: bool,
+    /// The writer cut `cmd` (hook `trunc: true`); it must not be re-run.
+    pub cmd_truncated: bool,
 }
 
 impl Entry {
@@ -48,29 +50,20 @@ impl Entry {
     }
 }
 
-/// Wire shape of schema v1. Unknown fields are ignored on purpose.
-#[derive(Deserialize)]
-struct Raw {
-    ts: f64,
-    cmd: String,
-    rex_block: String,
-    id: Option<String>,
-    end: Option<f64>,
-    exit: Option<i64>,
-    cwd: Option<String>,
-    host: Option<String>,
-    rex_session: Option<String>,
-    actor: Option<String>,
-    snippet: Option<String>,
-    snippet_truncated: Option<bool>,
-}
-
 /// The bash DEBUG-trap hook can record its own plumbing as a command
 /// (observed: `PROMPT_COMMAND=__rl_precmd`). Hide those.
 fn is_junk(cmd: &str) -> bool {
     let c = cmd.trim();
     c.is_empty() || c.starts_with("PROMPT_COMMAND=") || c.starts_with("__rl_")
 }
+
+/// Longest snippet kept per entry (bytes). The writer's own limit is unknown.
+pub const SNIPPET_MAX: usize = 16 * 1024;
+/// Longest line the tailer will buffer or parse (bytes); longer ones are dropped and counted.
+pub const MAX_LINE: usize = 256 * 1024;
+/// Timestamps at or above this are epoch milliseconds, below it epoch seconds
+/// (1e11 s is the year 5138; 1e11 ms is 1973).
+const MS_THRESHOLD: f64 = 1e11;
 
 /// Make captured output safe to draw: strip ANSI sequences, expand tabs and
 /// drop remaining control characters (a stray `\r` would corrupt the TUI).
@@ -81,64 +74,185 @@ fn sanitize(s: &str) -> String {
         .collect()
 }
 
-/// Parse one JSONL line. `None` means "skip this line" (bad JSON, missing a
-/// required field, or junk); never an error, so one bad line cannot stop the tail.
-pub fn parse_line(line: &str) -> Option<Entry> {
-    let raw: Raw = serde_json::from_str(line.trim()).ok()?;
-    if is_junk(&raw.cmd) || raw.rex_block.is_empty() {
-        return None;
+/// Cut `s` to at most `max` bytes on a char boundary. Returns whether it cut.
+fn clip(s: &mut String, max: usize) -> bool {
+    if s.len() <= max {
+        return false;
     }
-    let actor = match raw.actor.as_deref() {
+    let mut n = max;
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    s.truncate(n);
+    true
+}
+
+/// Outcome of parsing one line.
+#[derive(Debug, PartialEq)]
+pub enum Parsed {
+    Entry(Box<Entry>),
+    /// Valid but intentionally hidden (shell plumbing recorded as a command).
+    Junk,
+    /// A well-formed object this reader does not understand: unknown `v` or `kind`.
+    Unsupported,
+    /// Not JSON, not an object, or a required field is missing or mistyped.
+    Bad,
+}
+
+/// Parse one JSONL line. Required: `ts` (number), `cmd` (string), and a block
+/// id under `rex_block` or `block`. Optional fields are lenient: a field of
+/// the wrong type is ignored, it never drops the entry.
+pub fn parse_line_ex(line: &str) -> Parsed {
+    let Ok(Value::Object(o)) = serde_json::from_str::<Value>(line.trim()) else {
+        return Parsed::Bad;
+    };
+    // Version gate: absent = the legacy rex-blocks shape; 1 = the rex-ledger
+    // hook shape; anything else is a schema this reader cannot interpret.
+    match o.get("v") {
+        None => {}
+        Some(v) if v.as_i64() == Some(1) => {}
+        Some(_) => return Parsed::Unsupported,
+    }
+    match o.get("kind") {
+        None => {}
+        Some(k) if k.as_str() == Some("command") => {}
+        Some(_) => return Parsed::Unsupported,
+    }
+    let text = |k: &str| o.get(k).and_then(Value::as_str);
+    let num = |k: &str| o.get(k).and_then(Value::as_f64).filter(|n| n.is_finite());
+    let (Some(ts_raw), Some(cmd)) = (num("ts"), text("cmd")) else {
+        return Parsed::Bad;
+    };
+    let block = text("rex_block")
+        .or_else(|| text("block"))
+        .unwrap_or_default();
+    if block.is_empty() {
+        return Parsed::Bad;
+    }
+    if is_junk(cmd) {
+        return Parsed::Junk;
+    }
+    let ms = ts_raw >= MS_THRESHOLD;
+    let secs = |n: f64| if ms { n / 1000.0 } else { n };
+    let ts = secs(ts_raw);
+    let end = num("end")
+        .map(secs)
+        .or_else(|| num("dur_ms").filter(|d| *d >= 0.0).map(|d| ts + d / 1000.0))
+        // An end before the start is a bad value, not a zero duration.
+        .filter(|e| *e >= ts);
+    let actor = match text("actor") {
         Some("human") => Actor::Human,
         Some("agent") => Actor::Agent,
         _ => Actor::Unknown,
     };
-    Some(Entry {
-        id: raw
-            .id
-            .unwrap_or_else(|| format!("{}@{:.6}", raw.rex_block, raw.ts)),
-        ts: raw.ts,
-        end: raw.end,
-        exit: raw
-            .exit
+    let mut snippet = text("snippet").map(sanitize).filter(|s| !s.is_empty());
+    let mut snippet_truncated = o
+        .get("snippet_truncated")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if let Some(s) = snippet.as_mut() {
+        snippet_truncated |= clip(s, SNIPPET_MAX);
+    }
+    Parsed::Entry(Box::new(Entry {
+        id: text("id")
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{block}@{ts:.6}")),
+        ts,
+        end,
+        exit: o
+            .get("exit")
+            .and_then(Value::as_i64)
             .map(|c| c.clamp(i32::MIN as i64, i32::MAX as i64) as i32),
-        cwd: raw.cwd,
-        cmd: raw.cmd,
-        host: raw.host,
-        session: raw.rex_session,
-        block: raw.rex_block,
+        cwd: text("cwd").map(str::to_owned),
+        cmd: cmd.to_owned(),
+        host: text("host").map(str::to_owned),
+        session: text("rex_session")
+            .or_else(|| text("session"))
+            .map(str::to_owned),
+        block: block.to_owned(),
         actor,
-        snippet: raw.snippet.map(|s| sanitize(&s)).filter(|s| !s.is_empty()),
-        snippet_truncated: raw.snippet_truncated.unwrap_or(false),
-    })
+        snippet,
+        snippet_truncated,
+        cmd_truncated: o.get("trunc").and_then(Value::as_bool).unwrap_or(false),
+    }))
 }
 
-/// Default ledger path: `$XDG_DATA_HOME/rex-ledger/ledger.jsonl`.
-/// The sibling rex-ledger design doc does not exist yet, so this is a guess
-/// (see docs/LEDGER-SCHEMA.md); override with `--ledger`.
+#[cfg(test)]
+/// Parse one JSONL line. `None` means "skip this line" (see [`parse_line_ex`]
+/// for why); never an error, so one bad line cannot stop the tail.
+pub fn parse_line(line: &str) -> Option<Entry> {
+    match parse_line_ex(line) {
+        Parsed::Entry(e) => Some(*e),
+        _ => None,
+    }
+}
+
+/// Lines the reader could not use. Surfaced in the UI so schema drift does not
+/// look like an empty ledger.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// Malformed JSON or a missing/mistyped required field.
+    pub bad: u64,
+    /// Unknown `v` or `kind`.
+    pub unsupported: u64,
+    /// Longer than [`MAX_LINE`].
+    pub oversize: u64,
+}
+
+impl Stats {
+    pub fn total(&self) -> u64 {
+        self.bad + self.unsupported + self.oversize
+    }
+
+    fn add(&mut self, o: Stats) {
+        self.bad += o.bad;
+        self.unsupported += o.unsupported;
+        self.oversize += o.oversize;
+    }
+}
+
+/// Ledger location: `$REX_LEDGER_DIR` (as the hook reads it), else
+/// `$XDG_DATA_HOME/rex-ledger`. A directory; day files are in `commands/`.
 pub fn default_path() -> PathBuf {
+    if let Some(d) = std::env::var_os("REX_LEDGER_DIR").filter(|d| !d.is_empty()) {
+        return PathBuf::from(d);
+    }
     directories::BaseDirs::new()
-        .map(|d| d.data_dir().join("rex-ledger").join("ledger.jsonl"))
-        .unwrap_or_else(|| PathBuf::from("ledger.jsonl"))
+        .map(|d| d.data_dir().join("rex-ledger"))
+        .unwrap_or_else(|| PathBuf::from("rex-ledger"))
 }
 
-/// Largest slice of an existing file read on first poll. Older history is
+/// Largest total slice of existing files read on first poll. Older history is
 /// dropped; a ledger can grow without bound.
 const INITIAL_CAP: u64 = 8 * 1024 * 1024;
+/// At most this many day files are read on first poll.
+const INITIAL_FILES: usize = 3;
+/// Bytes read per `read` call, so one poll never holds an unbounded buffer.
+const CHUNK: u64 = 1024 * 1024;
+/// Bytes remembered before the read offset to notice an in-place rewrite.
+const ANCHOR: usize = 64;
 
-/// Offset-tracking tail reader.
+/// Offset-tracking tail reader for one file.
 ///
 /// Safe against a concurrent `O_APPEND` writer because only bytes up to the
 /// last `\n` are parsed; a trailing partial line stays buffered until the
-/// writer finishes it. Truncation and inode replacement restart from zero.
+/// writer finishes it. Truncation, inode replacement and in-place rewrites
+/// (the bytes just before the offset changed) restart from zero.
 pub struct Tailer {
     path: PathBuf,
     offset: u64,
     ino: Option<u64>,
     partial: Vec<u8>,
-    /// First read started mid-file: drop bytes up to the first newline.
+    /// Drop bytes up to the next newline: the read started mid-file, or the
+    /// current line exceeded [`MAX_LINE`].
     skipping: bool,
     cap: u64,
+    /// Last bytes consumed, compared with the file before each read.
+    anchor: Vec<u8>,
+    pub stats: Stats,
+    /// The initial read skipped older bytes of this file.
+    pub history_cut: bool,
 }
 
 impl Tailer {
@@ -154,12 +268,16 @@ impl Tailer {
             partial: Vec::new(),
             skipping: false,
             cap,
+            anchor: Vec::new(),
+            stats: Stats::default(),
+            history_cut: false,
         }
     }
 
     fn reset(&mut self) {
         self.offset = 0;
         self.partial.clear();
+        self.anchor.clear();
         self.skipping = false;
     }
 
@@ -182,20 +300,43 @@ impl Tailer {
             self.reset();
         }
         self.ino = ino;
+        let mut f = File::open(&self.path)?;
+        if self.offset > 0 && !self.anchor.is_empty() && !self.anchor_intact(&mut f)? {
+            self.reset();
+        }
         if (fresh || self.offset == 0) && len > self.cap {
             self.offset = len - self.cap;
             self.skipping = true;
+            self.history_cut = true;
         }
-        if len == self.offset {
-            return Ok(Vec::new());
-        }
-        let mut f = File::open(&self.path)?;
+        let mut out = Vec::new();
         f.seek(SeekFrom::Start(self.offset))?;
-        let mut buf = Vec::new();
-        let n = f.read_to_end(&mut buf)?;
-        self.offset += n as u64;
-        self.partial.extend_from_slice(&buf);
-        Ok(self.drain_lines())
+        loop {
+            let mut chunk = Vec::new();
+            let n = (&mut f).take(CHUNK).read_to_end(&mut chunk)?;
+            if n == 0 {
+                break;
+            }
+            self.offset += n as u64;
+            self.anchor
+                .extend_from_slice(&chunk[chunk.len().saturating_sub(ANCHOR)..]);
+            let excess = self.anchor.len().saturating_sub(ANCHOR);
+            self.anchor.drain(..excess);
+            self.partial.extend_from_slice(&chunk);
+            out.extend(self.drain_lines());
+            if (n as u64) < CHUNK {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The bytes just before the read offset are still what we consumed.
+    fn anchor_intact(&self, f: &mut File) -> io::Result<bool> {
+        let n = self.anchor.len() as u64;
+        f.seek(SeekFrom::Start(self.offset - n))?;
+        let mut now = vec![0u8; self.anchor.len()];
+        Ok(f.read_exact(&mut now).is_ok() && now == self.anchor)
     }
 
     fn drain_lines(&mut self) -> Vec<Entry> {
@@ -211,14 +352,180 @@ impl Tailer {
                 }
             }
         }
-        let Some(last) = self.partial.iter().rposition(|&b| b == b'\n') else {
-            return Vec::new();
-        };
-        let complete: Vec<u8> = self.partial.drain(..=last).collect();
-        complete
-            .split(|&b| b == b'\n')
-            .filter_map(|l| parse_line(&String::from_utf8_lossy(l)))
-            .collect()
+        let mut out = Vec::new();
+        if let Some(last) = self.partial.iter().rposition(|&b| b == b'\n') {
+            let complete: Vec<u8> = self.partial.drain(..=last).collect();
+            for l in complete.split(|&b| b == b'\n') {
+                if let Some(e) = self.parse_bytes(l) {
+                    out.push(e);
+                }
+            }
+        }
+        if self.partial.len() > MAX_LINE {
+            // No newline in sight and already too long: discard to the next one.
+            self.partial.clear();
+            self.skipping = true;
+            self.stats.oversize += 1;
+        }
+        out
+    }
+
+    /// Parse one complete line, counting what is dropped. A line that is
+    /// garbage only because a crashed writer left an unterminated fragment in
+    /// front of it is recovered from the first embedded `{"` that parses.
+    fn parse_bytes(&mut self, l: &[u8]) -> Option<Entry> {
+        if l.len() > MAX_LINE {
+            self.stats.oversize += 1;
+            return None;
+        }
+        let text = String::from_utf8_lossy(l);
+        if text.trim().is_empty() {
+            return None;
+        }
+        let mut parsed = parse_line_ex(&text);
+        if parsed == Parsed::Bad {
+            self.stats.bad += 1; // the fragment itself is lost
+            parsed = text
+                .match_indices("{\"")
+                .skip_while(|(i, _)| *i == 0)
+                .map(|(i, _)| parse_line_ex(&text[i..]))
+                .find(|p| *p != Parsed::Bad)
+                .unwrap_or(Parsed::Junk);
+        }
+        match parsed {
+            Parsed::Entry(e) => Some(*e),
+            Parsed::Unsupported => {
+                self.stats.unsupported += 1;
+                None
+            }
+            Parsed::Junk | Parsed::Bad => None,
+        }
+    }
+}
+
+/// Reads a ledger: either one JSONL file, or a directory of daily files
+/// (`<dir>/commands/YYYY-MM-DD.jsonl`, or `<dir>/*.jsonl`). In directory mode
+/// the newest file is tailed and the reader moves on when a newer one appears,
+/// so midnight rollover loses nothing.
+pub struct Ledger {
+    root: PathBuf,
+    cur: Option<(PathBuf, Tailer)>,
+    retired: Stats,
+    older_not_loaded: bool,
+    init_files: usize,
+    init_cap: u64,
+}
+
+impl Ledger {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self::with_limits(root, INITIAL_FILES, INITIAL_CAP)
+    }
+
+    fn with_limits(root: impl Into<PathBuf>, init_files: usize, init_cap: u64) -> Self {
+        Ledger {
+            root: root.into(),
+            cur: None,
+            retired: Stats::default(),
+            older_not_loaded: false,
+            init_files,
+            init_cap,
+        }
+    }
+
+    fn is_single_file(&self) -> bool {
+        self.root.is_file() || self.root.extension().is_some_and(|e| e == "jsonl")
+    }
+
+    /// Where to point a file watcher.
+    pub fn watch_root(&self) -> PathBuf {
+        if self.is_single_file() {
+            self.root
+                .parent()
+                .map(PathBuf::from)
+                .unwrap_or_else(|| ".".into())
+        } else {
+            self.root.clone()
+        }
+    }
+
+    /// Ledger files, oldest first (day files sort by name).
+    fn files(&self) -> Vec<PathBuf> {
+        if self.is_single_file() {
+            return vec![self.root.clone()];
+        }
+        let sub = self.root.join("commands");
+        let dir = if sub.is_dir() { sub } else { self.root.clone() };
+        let mut files: Vec<PathBuf> = fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "jsonl") && p.is_file())
+            .collect();
+        files.sort();
+        files
+    }
+
+    pub fn stats(&self) -> Stats {
+        let mut s = self.retired;
+        if let Some((_, t)) = &self.cur {
+            s.add(t.stats);
+        }
+        s
+    }
+
+    /// Entries from before the initial window (older day files, or the head of
+    /// a large file) were not loaded.
+    pub fn older_not_loaded(&self) -> bool {
+        self.older_not_loaded
+    }
+
+    pub fn poll(&mut self) -> io::Result<Vec<Entry>> {
+        let files = self.files();
+        let mut out = Vec::new();
+        if files.is_empty() {
+            return Ok(out);
+        }
+        match self.cur.is_some() {
+            false => {
+                let mut budget = self.init_cap;
+                let mut picked = Vec::new();
+                for p in files.iter().rev().take(self.init_files) {
+                    let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                    picked.push((p.clone(), budget));
+                    budget = budget.saturating_sub(size);
+                    if budget == 0 {
+                        break;
+                    }
+                }
+                self.older_not_loaded = picked.len() < files.len();
+                let last = picked.len() - 1;
+                for (i, (p, cap)) in picked.into_iter().rev().enumerate() {
+                    let mut t = Tailer::with_cap(&p, cap);
+                    out.extend(t.poll()?);
+                    self.older_not_loaded |= t.history_cut;
+                    if i == last {
+                        self.cur = Some((p, t));
+                    } else {
+                        self.retired.add(t.stats);
+                    }
+                }
+            }
+            true => {
+                let newer: Vec<PathBuf> = {
+                    let (path, tail) = self.cur.as_mut().expect("cur is set");
+                    out.extend(tail.poll()?);
+                    files.iter().filter(|p| *p > &*path).cloned().collect()
+                };
+                for p in newer {
+                    let mut next = Tailer::new(&p);
+                    out.extend(next.poll()?);
+                    let (_, old) = self.cur.replace((p, next)).expect("cur is set");
+                    self.retired.add(old.stats);
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -415,5 +722,328 @@ mod tests {
                 .enumerate()
                 .all(|(i, e)| e.cmd == format!("cmd{i}"))
         );
+    }
+
+    // ---- rex-ledger hook shape, versions, leniency ----
+
+    const HOOK_LINE: &str = r#"{"v":1,"kind":"command","id":"h.1.1795499556428","ts":1795499556428,"dur_ms":1500,"exit":1,"cmd":"false","trunc":false,"cwd":"/w","host":"h","user":"u","shell":"bash","pid":1,"tty":null,"session":"session:01","block":"block:01-origin","actor":"agent","actor_src":"env:X"}"#;
+
+    #[test]
+    fn parses_the_rex_ledger_hook_shape() {
+        let e = parse_line(HOOK_LINE).unwrap();
+        assert_eq!(e.block, "block:01-origin");
+        assert_eq!(e.session.as_deref(), Some("session:01"));
+        assert_eq!(e.id, "h.1.1795499556428");
+        assert!(
+            (e.ts - 1795499556.428).abs() < 1e-6,
+            "ms converted to seconds"
+        );
+        assert!((e.duration().unwrap() - 1.5).abs() < 1e-6, "dur_ms mapped");
+        assert_eq!(e.actor, Actor::Agent);
+        assert!(e.failed());
+    }
+
+    #[test]
+    fn truncated_hook_command_is_flagged() {
+        let e = parse_line(&HOOK_LINE.replace(r#""trunc":false"#, r#""trunc":true"#)).unwrap();
+        assert!(e.cmd_truncated);
+        assert!(!parse_line(HOOK_LINE).unwrap().cmd_truncated);
+    }
+
+    #[test]
+    fn hook_fixture_files_yield_entries() {
+        for f in [
+            include_str!("../fixtures/hook-ledger/commands/2026-11-23.jsonl"),
+            include_str!("../fixtures/hook-ledger/commands/2026-11-24.jsonl"),
+        ] {
+            let es: Vec<_> = f.lines().filter_map(parse_line).collect();
+            assert_eq!(es.len(), 3);
+            assert!(es.iter().all(|e| e.block == "block:01-origin"));
+        }
+    }
+
+    #[test]
+    fn unknown_version_or_kind_is_unsupported_not_misread() {
+        let l = |extra: &str| format!(r#"{{{extra},"ts":1,"cmd":"x","rex_block":"b"}}"#);
+        assert_eq!(parse_line_ex(&l(r#""v":2"#)), Parsed::Unsupported);
+        assert_eq!(parse_line_ex(&l(r#""v":"1""#)), Parsed::Unsupported);
+        assert_eq!(
+            parse_line_ex(&l(r#""kind":"session""#)),
+            Parsed::Unsupported
+        );
+        assert!(matches!(
+            parse_line_ex(&l(r#""v":1,"kind":"command""#)),
+            Parsed::Entry(_)
+        ));
+    }
+
+    #[test]
+    fn mistyped_optional_fields_do_not_drop_the_entry() {
+        let l = r#"{"ts":1.5,"cmd":"x","rex_block":"b","exit":"oops","end":"soon","cwd":7,"actor":3,"snippet":false,"id":9,"host":[]}"#;
+        let e = parse_line(l).expect("entry survives bad optional fields");
+        assert_eq!(e.exit, None);
+        assert_eq!(e.end, None);
+        assert_eq!(e.cwd, None);
+        assert_eq!(e.id, "b@1.500000");
+    }
+
+    #[test]
+    fn mistyped_required_fields_are_bad() {
+        assert_eq!(
+            parse_line_ex(r#"{"ts":"1","cmd":"x","rex_block":"b"}"#),
+            Parsed::Bad
+        );
+        assert_eq!(
+            parse_line_ex(r#"{"ts":1,"cmd":5,"rex_block":"b"}"#),
+            Parsed::Bad
+        );
+        assert_eq!(
+            parse_line_ex(r#"{"ts":1,"cmd":"x","block":null}"#),
+            Parsed::Bad
+        );
+        assert_eq!(parse_line_ex("[1]"), Parsed::Bad);
+    }
+
+    #[test]
+    fn end_before_start_is_no_duration_not_zero() {
+        let e = parse_line(r#"{"ts":1,"end":0,"cmd":"x","rex_block":"b"}"#).unwrap();
+        assert_eq!(e.end, None);
+        assert_eq!(e.duration(), None);
+    }
+
+    #[test]
+    fn huge_snippet_is_capped_and_flagged() {
+        let l = format!(
+            r#"{{"ts":1,"cmd":"x","rex_block":"b","snippet":"{}"}}"#,
+            "é".repeat(SNIPPET_MAX)
+        );
+        let e = parse_line(&l).unwrap();
+        assert!(e.snippet.unwrap().len() <= SNIPPET_MAX);
+        assert!(e.snippet_truncated);
+    }
+
+    // ---- tailer robustness ----
+
+    #[test]
+    fn tail_counts_skipped_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("l.jsonl");
+        fs::write(
+            &p,
+            format!(
+                "{}\n{{garbage\n{{\"v\":2,\"ts\":1,\"cmd\":\"x\",\"rex_block\":\"b\"}}\n{}\n",
+                line("a", "b", 1.0),
+                line("c", "b", 2.0)
+            ),
+        )
+        .unwrap();
+        let mut t = Tailer::new(&p);
+        assert_eq!(t.poll().unwrap().len(), 2);
+        assert_eq!(
+            t.stats,
+            Stats {
+                bad: 1,
+                unsupported: 1,
+                oversize: 0
+            }
+        );
+    }
+
+    #[test]
+    fn unterminated_fragment_does_not_swallow_the_next_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("l.jsonl");
+        // a crashed writer left half a line; the next writer appended a whole one
+        fs::write(
+            &p,
+            format!(
+                "{}\n{{\"ts\":1,\"cmd\":\"cra{}\n",
+                line("a", "b", 1.0),
+                line("next", "b", 2.0)
+            ),
+        )
+        .unwrap();
+        let mut t = Tailer::new(&p);
+        let cmds: Vec<_> = t.poll().unwrap().into_iter().map(|e| e.cmd).collect();
+        assert_eq!(cmds, ["a", "next"]);
+        assert_eq!(t.stats.bad, 1, "the fragment itself is counted as lost");
+    }
+
+    #[test]
+    fn in_place_rewrite_is_detected_same_size_and_larger() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("l.jsonl");
+        fs::write(
+            &p,
+            format!("{}\n{}\n", line("aaa", "b", 1.0), line("bbb", "b", 2.0)),
+        )
+        .unwrap();
+        let mut t = Tailer::new(&p);
+        assert_eq!(t.poll().unwrap().len(), 2);
+        // same inode, same size, different bytes
+        let mut f = fs::OpenOptions::new().write(true).open(&p).unwrap();
+        f.write_all(format!("{}\n{}\n", line("xxx", "b", 1.0), line("yyy", "b", 2.0)).as_bytes())
+            .unwrap();
+        let got: Vec<_> = t.poll().unwrap().into_iter().map(|e| e.cmd).collect();
+        assert_eq!(got, ["xxx", "yyy"]);
+        // same inode, larger
+        f.set_len(0).unwrap();
+        f.seek(SeekFrom::Start(0)).unwrap();
+        let big = format!(
+            "{}\n{}\n{}\n{}\n",
+            line("p1", "b", 1.0),
+            line("p2", "b", 2.0),
+            line("p3", "b", 3.0),
+            line("p4", "b", 4.0)
+        );
+        f.write_all(big.as_bytes()).unwrap();
+        let got: Vec<_> = t.poll().unwrap().into_iter().map(|e| e.cmd).collect();
+        assert_eq!(got, ["p1", "p2", "p3", "p4"]);
+    }
+
+    #[test]
+    fn oversize_lines_are_dropped_and_do_not_grow_the_buffer() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("l.jsonl");
+        let mut t = Tailer::new(&p);
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&p)
+            .unwrap();
+        // a giant line with no newline yet
+        f.write_all(&vec![b'x'; MAX_LINE + 10]).unwrap();
+        assert!(t.poll().unwrap().is_empty());
+        assert!(t.partial.is_empty(), "buffer was discarded");
+        assert_eq!(t.stats.oversize, 1);
+        // the rest of that line, then a good one: only the good one parses
+        f.write_all(format!("tail\n{}\n", line("ok", "b", 1.0)).as_bytes())
+            .unwrap();
+        let got = t.poll().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].cmd, "ok");
+        assert_eq!(t.stats.oversize, 1);
+    }
+
+    // ---- directory of daily files ----
+
+    fn day_dir() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let c = dir.path().join("commands");
+        fs::create_dir(&c).unwrap();
+        (dir, c)
+    }
+
+    #[test]
+    fn directory_reads_hook_fixture_and_follows_rollover() {
+        let (dir, c) = day_dir();
+        fs::write(
+            c.join("2026-11-23.jsonl"),
+            include_str!("../fixtures/hook-ledger/commands/2026-11-23.jsonl"),
+        )
+        .unwrap();
+        fs::write(
+            c.join("2026-11-24.jsonl"),
+            include_str!("../fixtures/hook-ledger/commands/2026-11-24.jsonl"),
+        )
+        .unwrap();
+        let mut l = Ledger::new(dir.path());
+        assert_eq!(l.poll().unwrap().len(), 6, "last day files are all read");
+        assert!(l.poll().unwrap().is_empty());
+        // append to today, then midnight: a new file appears
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(c.join("2026-11-24.jsonl"))
+            .unwrap();
+        writeln!(f, "{}", line("late", "block:01-origin", 1.0)).unwrap();
+        fs::write(
+            c.join("2026-11-25.jsonl"),
+            format!("{}\n", line("after-midnight", "block:01-origin", 2.0)),
+        )
+        .unwrap();
+        let cmds: Vec<_> = l.poll().unwrap().into_iter().map(|e| e.cmd).collect();
+        assert_eq!(
+            cmds,
+            ["late", "after-midnight"],
+            "nothing lost across rollover"
+        );
+        // and the new file keeps being tailed
+        let mut f = fs::OpenOptions::new()
+            .append(true)
+            .open(c.join("2026-11-25.jsonl"))
+            .unwrap();
+        writeln!(f, "{}", line("next-day", "block:01-origin", 3.0)).unwrap();
+        assert_eq!(l.poll().unwrap()[0].cmd, "next-day");
+    }
+
+    #[test]
+    fn directory_skips_a_day_and_waits_for_a_missing_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("rex-ledger");
+        let mut l = Ledger::new(&root);
+        assert!(l.poll().unwrap().is_empty(), "no directory yet is fine");
+        let c = root.join("commands");
+        fs::create_dir_all(&c).unwrap();
+        fs::write(
+            c.join("2026-11-24.jsonl"),
+            format!("{}\n", line("one", "b", 1.0)),
+        )
+        .unwrap();
+        assert_eq!(l.poll().unwrap().len(), 1);
+        fs::write(
+            c.join("2026-11-25.jsonl"),
+            format!("{}\n", line("two", "b", 2.0)),
+        )
+        .unwrap();
+        fs::write(
+            c.join("2026-11-26.jsonl"),
+            format!("{}\n", line("three", "b", 3.0)),
+        )
+        .unwrap();
+        let cmds: Vec<_> = l.poll().unwrap().into_iter().map(|e| e.cmd).collect();
+        assert_eq!(cmds, ["two", "three"]);
+    }
+
+    #[test]
+    fn directory_initial_window_is_bounded_and_flagged() {
+        let (dir, c) = day_dir();
+        for d in 1..=5 {
+            fs::write(
+                c.join(format!("2026-11-0{d}.jsonl")),
+                format!("{}\n", line(&format!("d{d}"), "b", d as f64)),
+            )
+            .unwrap();
+        }
+        let mut l = Ledger::with_limits(dir.path(), 2, 1 << 20);
+        let cmds: Vec<_> = l.poll().unwrap().into_iter().map(|e| e.cmd).collect();
+        assert_eq!(cmds, ["d4", "d5"]);
+        assert!(l.older_not_loaded());
+    }
+
+    #[test]
+    fn single_file_mode_still_works_and_reports_cut_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("l.jsonl");
+        let text: String = (0..100)
+            .map(|i| format!("{}\n", line(&format!("c{i}"), "b", i as f64)))
+            .collect();
+        fs::write(&p, text).unwrap();
+        let mut l = Ledger::with_limits(&p, 3, 500);
+        let got = l.poll().unwrap();
+        assert!(!got.is_empty() && got.len() < 100);
+        assert!(l.older_not_loaded());
+    }
+
+    #[test]
+    fn fifty_thousand_entries_parse_quickly() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("l.jsonl");
+        let text: String = (0..50_000)
+            .map(|i| format!("{}\n", line(&format!("c{i}"), "b", i as f64)))
+            .collect();
+        fs::write(&p, text).unwrap();
+        let t0 = std::time::Instant::now();
+        assert_eq!(Tailer::new(&p).poll().unwrap().len(), 50_000);
+        assert!(t0.elapsed().as_secs() < 10, "took {:?}", t0.elapsed());
     }
 }

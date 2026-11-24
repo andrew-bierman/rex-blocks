@@ -1,7 +1,7 @@
 //! UI state and key handling. Pure: side effects are returned as [`Effect`]s
 //! and executed by `main`, so everything here is unit-testable.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::{
@@ -47,6 +47,8 @@ pub enum Effect {
 pub struct Live {
     pub entry_id: String,
     pub lines: Result<Vec<String>, String>,
+    /// The command appeared at more than one prompt; the last one was used.
+    pub repeated: bool,
 }
 
 #[derive(Default)]
@@ -56,8 +58,22 @@ pub struct Filters {
     pub bookmarked: bool,
 }
 
+/// Most entries kept in memory; the oldest are dropped past this.
+pub const MAX_ENTRIES: usize = 20_000;
+
 pub struct App {
     pub entries: Vec<Entry>,
+    /// Ids of `entries`, for O(1) dedupe.
+    ids: HashSet<String>,
+    max_entries: usize,
+    /// Entries dropped from the front to stay under the cap.
+    pub evicted: usize,
+    /// Ledger lines the reader could not use (see `ledger::Stats`).
+    pub skipped: u64,
+    /// The ledger reader did not load all older history.
+    pub older_not_loaded: bool,
+    /// `visible()` result, cleared whenever entries, filters, query or stars change.
+    vis_cache: Option<Vec<usize>>,
     pub bookmarks: BTreeSet<String>,
     pub filters: Filters,
     pub query: String,
@@ -76,6 +92,12 @@ impl App {
     pub fn new(bookmarks: BTreeSet<String>) -> Self {
         App {
             entries: Vec::new(),
+            ids: HashSet::new(),
+            max_entries: MAX_ENTRIES,
+            evicted: 0,
+            skipped: 0,
+            older_not_loaded: false,
+            vis_cache: None,
             bookmarks,
             filters: Filters::default(),
             query: String::new(),
@@ -92,6 +114,15 @@ impl App {
 
     /// Indices into `entries` that pass the filters, oldest first.
     pub fn visible(&mut self) -> Vec<usize> {
+        if let Some(v) = &self.vis_cache {
+            return v.clone();
+        }
+        let v = self.compute_visible();
+        self.vis_cache = Some(v.clone());
+        v
+    }
+
+    fn compute_visible(&mut self) -> Vec<usize> {
         let pattern = (!self.query.is_empty())
             .then(|| Pattern::parse(&self.query, CaseMatching::Smart, Normalization::Smart));
         let mut buf = Vec::new();
@@ -119,6 +150,18 @@ impl App {
         out
     }
 
+    /// Short header notices about data that is missing or unreadable.
+    pub fn notes(&self) -> Vec<String> {
+        let mut n = Vec::new();
+        if self.skipped > 0 {
+            n.push(format!("{} lines skipped", self.skipped));
+        }
+        if self.older_not_loaded || self.evicted > 0 {
+            n.push("(older history not loaded)".into());
+        }
+        n
+    }
+
     pub fn selected_entry(&mut self) -> Option<&Entry> {
         let vis = self.visible();
         vis.get(self.selected).map(|&i| &self.entries[i])
@@ -128,6 +171,7 @@ impl App {
     fn keep_selection(&mut self, change: impl FnOnce(&mut Self)) {
         let id = self.selected_entry().map(|e| e.id.clone());
         change(self);
+        self.vis_cache = None;
         let vis = self.visible();
         self.selected = id
             .and_then(|id| vis.iter().position(|&i| self.entries[i].id == id))
@@ -144,9 +188,16 @@ impl App {
         let following = vis.is_empty() || self.selected + 1 >= vis.len();
         self.keep_selection(|a| {
             for e in new {
-                if !a.entries.iter().any(|x| x.id == e.id) {
+                if a.ids.insert(e.id.clone()) {
                     a.entries.push(e);
                 }
+            }
+            if a.entries.len() > a.max_entries {
+                let n = a.entries.len() - a.max_entries;
+                for e in a.entries.drain(..n) {
+                    a.ids.remove(&e.id);
+                }
+                a.evicted += n;
             }
         });
         if following {
@@ -314,10 +365,15 @@ impl App {
     }
 
     fn ask_rerun(&mut self) -> Effect {
-        let Some(cmd) = self.selected_entry().map(|e| e.cmd.clone()) else {
+        let Some((cmd, cut)) = self
+            .selected_entry()
+            .map(|e| (e.cmd.clone(), e.cmd_truncated))
+        else {
             return Effect::None;
         };
-        if cmd.chars().any(char::is_control) {
+        if cut {
+            self.status = "refusing to re-run: the ledger truncated this command".into();
+        } else if cmd.chars().any(char::is_control) {
             self.status =
                 "refusing to re-run: command contains control characters or newlines".into();
         } else {
@@ -438,6 +494,17 @@ mod tests {
     }
 
     #[test]
+    fn rerun_refuses_truncated_commands() {
+        let mut a = App::new(BTreeSet::new());
+        a.push(vec![
+            parse_line(r#"{"v":1,"ts":1,"cmd":"rm -rf /tm","trunc":true,"block":"b"}"#).unwrap(),
+        ]);
+        a.handle_key(key('r'));
+        assert_eq!(a.mode, Mode::List);
+        assert!(a.status.contains("truncated"));
+    }
+
+    #[test]
     fn push_dedupes_by_id() {
         let mut a = app();
         let again = a.entries.clone();
@@ -453,5 +520,59 @@ mod tests {
         a.handle_key(key('k'));
         a.handle_key(key('k'));
         assert_eq!(a.output_text(), None, "sleep 100 has no snippet");
+    }
+
+    fn many(n: usize) -> Vec<Entry> {
+        (0..n)
+            .map(|i| parse_line(&format!(r#"{{"ts":{i},"cmd":"c{i}","rex_block":"b"}}"#)).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn fifty_thousand_entries_load_fast_and_are_capped() {
+        let mut a = App::new(BTreeSet::new());
+        let t0 = std::time::Instant::now();
+        a.push(many(50_000));
+        assert!(t0.elapsed().as_secs() < 5, "took {:?}", t0.elapsed());
+        assert_eq!(a.entries.len(), MAX_ENTRIES);
+        assert_eq!(a.evicted, 50_000 - MAX_ENTRIES);
+        assert_eq!(
+            a.selected_entry().unwrap().cmd,
+            "c49999",
+            "follows the newest"
+        );
+        assert!(
+            a.notes()
+                .iter()
+                .any(|n| n.contains("older history not loaded"))
+        );
+        // evicted ids can be seen again without duplicating live ones
+        let again = many(50_000);
+        a.push(again);
+        assert_eq!(a.entries.len(), MAX_ENTRIES);
+    }
+
+    #[test]
+    fn skipped_lines_show_in_notes() {
+        let mut a = App::new(BTreeSet::new());
+        assert!(a.notes().is_empty());
+        a.skipped = 3;
+        assert_eq!(a.notes(), ["3 lines skipped"]);
+    }
+
+    #[test]
+    fn failed_live_slice_is_labelled_in_detail() {
+        let mut a = app();
+        a.handle_key(key('G'));
+        a.handle_key(key('k'));
+        a.handle_key(key('k'));
+        a.handle_key(key('l')); // sleep 100: no snippet -> live
+        let id = a.selected_entry().unwrap().id.clone();
+        a.live = Some(Live {
+            entry_id: id,
+            lines: Err("command not found at a prompt line".into()),
+            repeated: false,
+        });
+        assert!(a.detail_lines()[0].starts_with("live capture unavailable"));
     }
 }
