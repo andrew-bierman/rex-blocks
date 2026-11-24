@@ -72,6 +72,19 @@ fn is_junk(cmd: &str) -> bool {
     c.is_empty() || c.starts_with("PROMPT_COMMAND=") || c.starts_with("__rl_")
 }
 
+/// Make captured output safe to draw: strip ANSI sequences, expand tabs and
+/// drop remaining control characters (a stray `\r` would corrupt the TUI).
+fn sanitize(s: &str) -> String {
+    strip_ansi_escapes::strip_str(s)
+        .chars()
+        .flat_map(|c| match c {
+            '\t' => "    ".chars().collect::<Vec<_>>(),
+            c if c.is_control() && c != '\n' => Vec::new(),
+            c => vec![c],
+        })
+        .collect()
+}
+
 /// Parse one JSONL line. `None` means "skip this line" (bad JSON, missing a
 /// required field, or junk); never an error, so one bad line cannot stop the tail.
 pub fn parse_line(line: &str) -> Option<Entry> {
@@ -97,7 +110,7 @@ pub fn parse_line(line: &str) -> Option<Entry> {
         session: raw.rex_session,
         block: raw.rex_block,
         actor,
-        snippet: raw.snippet.filter(|s| !s.is_empty()),
+        snippet: raw.snippet.map(|s| sanitize(&s)).filter(|s| !s.is_empty()),
         snippet_truncated: raw.snippet_truncated.unwrap_or(false),
     })
 }
@@ -255,6 +268,12 @@ mod tests {
         assert!(e.failed());
         assert_eq!(e.duration(), Some(2.5));
         assert!(e.snippet_truncated);
+    }
+
+    #[test]
+    fn snippet_is_sanitised_for_drawing() {
+        let l = r#"{"ts":1,"cmd":"x","rex_block":"b","snippet":"\u001b[31mred\u001b[0m\r\na\tb"}"#;
+        assert_eq!(parse_line(l).unwrap().snippet.unwrap(), "red\na    b");
     }
 
     #[test]

@@ -29,4 +29,4 @@ run = "cargo install --path . --locked --root ~/.local"
 
 [tasks.lua-check]
 description = "Validate the Lua entrypoint with the Rex config checker"
-run = "rex config check ./init.lua"
+run = "REX_BLOCKS_DIR=$PWD rex config check tests/config.lua"
