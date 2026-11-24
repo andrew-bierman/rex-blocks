@@ -1,66 +1,108 @@
-# Ledger schema v1 (as read by rex-blocks)
+# Ledger schema (as read by rex-blocks)
 
-rex-blocks reads a JSONL file: one JSON object per line, appended over time.
-All parsing lives in `src/ledger.rs` (`parse_line`), so a format change touches
-one file. Fixture: `fixtures/ledger.jsonl`.
+All parsing lives in `src/ledger.rs` (`parse_line_ex`), so a format change touches
+one file. rex-blocks reads **two shapes** of one JSONL line, told apart by the `v`
+field. Fixtures: `fixtures/ledger.jsonl` (legacy shape) and
+`fixtures/hook-ledger/commands/*.jsonl` (real output of the rex-ledger hook).
 
 ## Status of the sibling ledger
 
-`~/Code/rex-ledger` is being built concurrently. When this plugin was written,
-`~/Code/rex-ledger/docs/DESIGN.md` and `~/.cache/rex-ledger-spike/findings.md`
-**did not exist**. Only raw spike samples were present in
-`~/.cache/rex-ledger-spike/` (`direct.jsonl`, `lua-ledger.jsonl`,
-`recorder.lua`, `hook.bash`). This schema is therefore **defined here**, shaped
-by those samples. When the sibling schema is final, reconcile in
-`parse_line` and bump the version below.
+`~/Code/rex-ledger/hooks/ledger.sh` now exists and writes the shape in
+"Hook shape" below. The fixtures in `fixtures/hook-ledger/` are lines produced by
+that script (run in an interactive bash with `REX_LEDGER_DIR` pointing at a cache
+directory), not hand-written.
 
-Known mismatches / unknowns:
+Still **not** aligned, honestly:
 
-- The default path `$XDG_DATA_HOME/rex-ledger/ledger.jsonl` is a guess (the task
-  says only "under `~/.local/share/rex-ledger/`"). Override with `--ledger` or
-  `ledger =` in `setup{}`.
-- The bash hook sample has **no output snippet and no human/agent flag**. Both
-  are optional here; without a snippet, the expanded view falls back to a live
-  capture.
-- The hook's `cmd` comes from a DEBUG trap: junk entries occur (observed first
-  entry: `PROMPT_COMMAND=__rl_precmd`) and compound commands are only partly
-  captured. The adapter drops `PROMPT_COMMAND=*` and `__rl_*` commands.
-- A Lua-recorder sample carried data as an OSC 7501 message (`x`, `cmd`, `cwd`,
-  `dur`) rather than these field names. Not supported; the hook shape is.
+- The hook header says the format "is described in docs/DESIGN.md". At the time of
+  writing `~/Code/rex-ledger/docs/` is empty and `~/.cache/rex-ledger-spike/findings.md`
+  does not exist. The schema below is derived from the hook source and its output,
+  not from a design doc. **Re-check against rex-ledger's final DESIGN.md before
+  calling it aligned.**
+- The hook records no output snippet. `snippet` stays optional here; without it the
+  expanded view falls back to a live capture.
+- The hook's `actor` is `human` by assumption when nothing marks an agent
+  (`actor_src: "default"`), because a write into the pane by `rex send` looks like
+  typing. rex-blocks shows what the ledger says and does not look at `actor_src`.
+- A hook line written outside a Rex pane has `"block": null`; it is counted as skipped
+  (no pane to attach it to).
+
+## Layout on disk
+
+rex-blocks takes a path, `--ledger` / `ledger =` in `setup{}`:
+
+- a **directory** (default): the hook's layout, `<dir>/commands/YYYY-MM-DD.jsonl`, or
+  `*.jsonl` directly in `<dir>` when there is no `commands/`. Day files sort by name.
+  The default directory is `$REX_LEDGER_DIR` (as the hook reads it), else
+  `$XDG_DATA_HOME/rex-ledger` (`~/.local/share/rex-ledger`).
+- a **single file** (path ends in `.jsonl` or is a file): tailed as is.
+
+In directory mode the reader loads at most the last 3 day files (and at most 8 MiB in
+total), tails the newest, and moves to a newer file as soon as one appears, reading the
+rest of the old one first. Day rollover loses nothing (tested). When older files or the
+head of a large file were left out, the header shows `(older history not loaded)`.
 
 ## Fields
 
 | Field | Type | Required | Meaning |
 | --- | --- | --- | --- |
-| `ts` | number | yes | Start time, epoch seconds (float). |
-| `cmd` | string | yes | Command line as typed. Non-empty after trim, not junk. |
-| `rex_block` | string | yes | Block id of the pane the command ran in. Blocks are matched against the sidecar's origin pane. |
-| `id` | string | no | Stable entry id (bookmarks key on it). Default: `<rex_block>@<ts to 6 decimals>`. |
-| `end` | number | no | End time, epoch seconds. Absent means still running (or unknown). Duration is `end - ts`. |
-| `exit` | integer | no | Exit status. Absent means unknown or running. |
-| `cwd` | string | no | Working directory when the command started. |
-| `rex_session` | string | no | Session id. Not used for filtering today. |
-| `host` | string | no | Host name. Display only (reserved). |
-| `actor` | `"human"` / `"agent"` | no | Who ran it. Anything else reads as unknown. Drives the agent-only filter. |
-| `snippet` | string | no | Output captured at command end (plain text; ANSI is stripped and control characters dropped on read). |
-| `snippet_truncated` | boolean | no | The writer cut the snippet. Shown in the expanded view title. |
+| `v` | integer | no | Absent: legacy shape. `1`: hook shape. Any other value: the line is **unsupported** (skipped and counted, never guessed at). |
+| `kind` | string | no | Absent or `"command"`. Any other kind is unsupported (skipped and counted). |
+| `ts` | number | yes | Start time. Epoch **seconds** (float) or epoch **milliseconds** (integer). Values >= 1e11 are read as milliseconds. |
+| `cmd` | string | yes | Command line. Non-empty after trim and not junk (`PROMPT_COMMAND=*`, `__rl_*`). |
+| `rex_block` or `block` | string | yes | Block id of the pane. Either name is accepted; `rex_block` wins. |
+| `id` | string | no | Stable entry id (bookmarks key on it). Default: `<block>@<ts seconds to 6 decimals>`. |
+| `end` | number | no | End time, same unit as `ts`. Ignored when earlier than `ts`. |
+| `dur_ms` | number | no | Duration in ms, used when `end` is absent: `end = ts + dur_ms / 1000`. |
+| `exit` | integer | no | Exit status. |
+| `cwd`, `host` | string | no | Display only. |
+| `rex_session` or `session` | string | no | Session id. Not used for filtering. |
+| `actor` | `"human"` / `"agent"` | no | Anything else reads as unknown. Drives the agent-only filter. |
+| `snippet` | string | no | Output at command end. ANSI is stripped, control characters dropped, capped at 16 KiB (`snippet_truncated` is then set). |
+| `snippet_truncated` | boolean | no | The writer (or the reader's cap) cut the snippet. |
 
-Unknown fields (`pid`, `ppid`, ...) are ignored.
+**Optional fields are lenient**: a field of the wrong type (`"exit":"oops"`, `"cwd":7`)
+is ignored; it never drops the entry. A wrong-typed *required* field makes the line
+bad. Unknown fields (`trunc`, `user`, `shell`, `pid`, `tty`, `actor_src`, ...) are ignored.
+
+### Hook shape (`v: 1`, from `rex-ledger/hooks/ledger.sh`)
+
+```json
+{"v":1,"kind":"command","id":"host.3937320.1795499556428","ts":1795499556428,"dur_ms":1,"exit":0,"cmd":"echo hello","trunc":false,"cwd":"/w","host":"host","user":"u","shell":"bash","pid":3937320,"tty":null,"session":"session:01","block":"block:01-origin","actor":"agent","actor_src":"env:REX_LEDGER_ACTOR"}
+```
+
+`ts` is integer ms, `dur_ms` replaces `end`, ids are `host.pid.start_ms`, and the pane
+is `block` / `session`. `trunc: true` means the hook cut `cmd` at 2000 bytes; re-running
+such an entry would run a truncated command, which is not detected yet (UNTESTED
+concern, tracked in the roadmap).
+
+### Legacy shape (no `v`)
+
+The original rex-blocks v1: `ts` in float seconds, `end`, `rex_block`, `rex_session`,
+optional `snippet`. Kept for older spike data and as a convenient fixture format.
 
 ## Reader rules
 
-- Only bytes up to the last `\n` are parsed; a partial trailing line is buffered
-  until completed. This is what makes reading a file being appended safe.
-- Lines that fail to parse, miss a required field, or are junk are skipped, never
-  fatal.
-- Truncation (size shrinks below the read offset) or a new inode restarts from
-  the beginning. Entries already shown are deduplicated by `id`.
-- On first read of a file larger than 8 MiB only the last 8 MiB is read (the cut
-  first line is dropped).
+- Only bytes up to the last `\n` are parsed; a partial trailing line is buffered until
+  completed. Lines over 256 KiB are dropped without being buffered (the buffer never
+  grows past that) and counted.
+- Every dropped line is counted: **bad** (not JSON, missing or mistyped required
+  field), **unsupported** (unknown `v`/`kind`), **oversize**. The header shows
+  `N lines skipped`, and the empty-list message says so, so schema drift does not look
+  like an empty ledger. Junk commands are hidden silently on purpose.
+- A line that is garbage only because a crashed writer left an unterminated fragment in
+  front of it (`{"ts":1,"cmd":"cra{"v":1,...}`) is recovered from the first embedded `{"`
+  that parses; the fragment itself is counted as lost. A fragment is never given up on
+  by timeout (not implemented).
+- Truncation, a new inode, **or an in-place rewrite** (the 64 bytes before the read
+  offset no longer match what was read) restart from the beginning. Re-read entries are
+  deduplicated by `id`. A rewrite that keeps those 64 bytes identical is not detected.
+- On first read, only the newest 8 MiB (and 3 day files) are loaded. The app keeps at most
+  20,000 entries in memory, dropping the oldest (`(older history not loaded)`).
 - Order is file order; the writer is expected to append chronologically.
 
 ## Versioning
 
-There is no `v` field yet. Writers should only ever add optional fields to v1.
-A breaking change gets a new schema version and an adapter branch in
-`parse_line`.
+An unknown `v` is skipped and counted, never read as v1. Writers should only add
+optional fields to a version. A breaking change gets a new `v` and a branch in
+`parse_line_ex`.

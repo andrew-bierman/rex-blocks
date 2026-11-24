@@ -29,7 +29,7 @@ Then load the Lua side from your Rex config (`~/.config/rex/init.lua`):
 package.path = os.getenv("HOME") .. "/Code/rex-blocks/lua/?.lua;" .. package.path
 require("rex_blocks").setup{
   binary = os.getenv("HOME") .. "/.local/bin/rex-blocks",
-  ledger = "~/.local/share/rex-ledger/ledger.jsonl",
+  ledger = "~/.local/share/rex-ledger",   -- the rex-ledger data dir (daily files in commands/)
   bind   = "ctrl+b>B",   -- optional key for blocks_open
 }
 ```
@@ -43,12 +43,12 @@ CLI: `rex do blocks_open -s SESSION -b BLOCK`.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `binary` | `"rex-blocks"` | Sidecar executable. Use an absolute path; the split's shell may not share your `PATH`. |
-| `ledger` | sidecar default | Ledger JSONL (`~` allowed). **Required for `blocks_pick`.** |
+| `ledger` | `$REX_LEDGER_DIR`, else `~/.local/share/rex-ledger` | Ledger directory (daily `commands/YYYY-MM-DD.jsonl`) or one JSONL file (`~` allowed). |
 | `direction`, `side`, `ratio` | `horizontal`, `after`, `0.5` | Split placement (`rex.session.new_split`). |
 | `capture_format` | `text` | Format when copying a live capture: `text`, `vt`, `html`. vt/html copy the whole pane. |
 | `wl_copy` | `false` | Also copy with `wl-copy` (same-host Wayland only). |
 | `bind` | none | Key bound to `blocks_open` at config load. |
-| `pick_limit`, `pick_bytes` | `500`, `1 MiB` | How much `blocks_pick` shows and reads. |
+| `pick_limit` | `500` | Most recent commands `blocks_pick` shows (it runs `rex-blocks --list --json`, so `binary` must be set). |
 
 ### Actions
 
@@ -82,50 +82,69 @@ Stars are stored in `~/.local/share/rex-blocks/bookmarks.json`.
 
 ## How it behaves
 
-- **Live tail.** The ledger is tailed with `notify` (inotify) plus a 1 s polling
-  fallback; only complete lines are parsed, so a half-written append is never
-  misread. Truncation or replacement restarts the read.
+- **Live tail.** The ledger (a directory of day files, or one file) is tailed with
+  `notify` (inotify) plus a 1 s polling fallback; only complete lines are parsed, so a
+  half-written append is never misread. A new day file is picked up when it appears.
+  Truncation, replacement or an in-place rewrite restarts the read. Lines that cannot be
+  read are counted and shown in the header (`N lines skipped`); entries are capped at
+  20,000 and the header says when older history was not loaded.
 - **Output.** The ledger snippet is the source of truth. If an entry has none,
   Enter opens a *live capture*: `rex capture` of the origin pane, sliced after the
   last line ending in the command. This is a heuristic and is labelled as such.
 - **Copy.** OSC 52 to the sidecar's stdout; the status line says exactly what was
   sent.
-- **Re-run.** Confirm, then the block method `process` is checked (shell must be the
-  foreground process) and the command plus `\r` is typed via `write`. Commands with
-  control characters or newlines are refused.
+- **Re-run.** Confirm (the prompt names the recorded cwd and says the command runs in
+  the pane's *current* directory), then `process` is checked (shell must be the
+  foreground process). `process` cannot see half-typed text, so the prompt line is
+  cleared (ctrl+e, ctrl+u), the command is typed *without* Enter, the prompt line is
+  read back, and Enter is sent only if it is exactly the empty prompt plus the command.
+  Otherwise the line is cleared and the re-run refused (vi mode, wrapped or very long
+  commands and right-side prompts are refused this way). Commands with control
+  characters or newlines, and commands the ledger marks truncated, are refused.
 
 ## Limitations and UNTESTED
 
-Tested: unit tests (`mise run test`, 33), `scripts/smoke.sh` against the live
+Tested: unit tests (`mise run test`, 58, including a 50k-entry load, day rollover and the hook-shape fixtures), `scripts/smoke.sh` against the live
 server in a throwaway `spike-rex-blocks` session (open via the Lua action, list,
-live tail, live capture, filters, stars, re-run, busy refusal, jump, quit),
-`rex config check`, and `rex do tests/lua_unit.lua`.
+live tail, live capture, filters, stars, re-run, re-run with half-typed input, busy
+refusal, jump, quit),
+`rex config check`, and `rex do tests/lua_unit.lua` (which runs the real binary over the
+fixtures, including the hook-shape ones).
 
 **UNTESTED** (be honest about these):
 
-- `blocks_pick`'s `rex.ui.pick` prompt and its `block.method` `write` typing: `rex do`
-  would pop a prompt on a live Rex app. Only its error and empty paths and its pure
-  item builder were run.
+- `blocks_pick`'s `rex.ui.pick` prompt, its failure-reason logging and its `block.method`
+  `write` typing: `rex do` would pop a prompt on a live Rex app. No end-to-end run exists.
+  Only its item builder and argv were run, over the real binary's `--list --json` output.
 - Whether a real Rex client writes OSC 52 to the system clipboard. The server emits a
   `clipboard_written` event (observed), but no client was attached to confirm. A Mac
   client attached over Tailscale may handle it differently from a local one.
 - `wl-copy` fallback (testing would clobber the real clipboard; and it only reaches
   the server host's clipboard).
 - That `rex focus` visibly moves focus in a client (calls succeed; headless).
-- Behaviour with the final `rex-ledger` schema: it did not exist when this was
-  written. See [docs/LEDGER-SCHEMA.md](docs/LEDGER-SCHEMA.md).
+- Alignment with rex-ledger's final design: only the hook (`hooks/ledger.sh`) exists, and
+  `docs/DESIGN.md` there is still absent. The adapter reads the hook's real output; see
+  [docs/LEDGER-SCHEMA.md](docs/LEDGER-SCHEMA.md).
+- The hook was exercised in an interactive bash only; zsh output was not seen here.
+- Re-run's read-back check relies on the screen showing the typed line; it was tested
+  with one prompt (two-line, right-aligned symbol) in one shell.
 
 Known limits:
 
-- Today's bash-hook ledger has **no snippet and no human/agent flag**, so most
-  blocks show no output preview and the agent filter finds nothing until the ledger
-  adds those fields.
-- Live capture cannot isolate one command. It is wrong for repeated or
-  multi-line commands and unrecognised prompts, and unavailable in alternate screen
+- The rex-ledger hook records no output snippet, so blocks show no output preview
+  (Enter opens a live capture instead). Its `actor` is `human` unless an agent env var
+  is set, which is an assumption, not a measurement.
+- Live capture cannot isolate one command. A line counts as the command's only when
+  it ends with the command after a prompt symbol (`$`, `%`, `>`, `❯`, ...); otherwise the
+  view says the command was not found. Repeated commands are labelled and the last one
+  is shown. It is wrong for multi-line commands and prompts whose symbol is a plain word, and unavailable in alternate screen
   (`less`, editors) or after the pane closes. Scrollback is ~64 MiB (~100k lines).
 - Only one pane's blocks are shown per sidecar; no cross-pane view yet.
-- On re-run the command runs in the pane's *current* directory, not the recorded `cwd`.
+- On re-run the command runs in the pane's *current* directory, not the recorded `cwd`
+  (the confirm prompt says so).
 - Ledger entries cleared by truncation stay on screen until the sidecar restarts.
+- A crashed writer's unterminated fragment is counted as lost and never timed out; a
+  rewrite that leaves the 64 bytes before the read offset identical is not detected.
 
 ## Rex docs used
 
