@@ -1,0 +1,446 @@
+//! UI state and key handling. Pure: side effects are returned as [`Effect`]s
+//! and executed by `main`, so everything here is unit-testable.
+
+use std::collections::BTreeSet;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use nucleo_matcher::{
+    Config, Matcher, Utf32Str,
+    pattern::{CaseMatching, Normalization, Pattern},
+};
+
+use crate::ledger::{Actor, Entry};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    List,
+    Detail,
+    Search,
+    ConfirmRerun,
+}
+
+/// Where the expanded view takes output from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// Snippet stored in the ledger entry: authoritative for old commands.
+    Snippet,
+    /// Live `rex capture` of the origin pane, sliced heuristically.
+    Live,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    Quit,
+    /// Focus the origin pane, keep the sidecar open.
+    Jump,
+    CopyCommand,
+    CopyOutput,
+    /// Type this command into the origin pane (already confirmed).
+    Rerun(String),
+    /// Capture the origin pane for the selected block.
+    LoadLive,
+    BookmarksChanged,
+}
+
+/// Result of a live capture for one entry.
+pub struct Live {
+    pub entry_id: String,
+    pub lines: Result<Vec<String>, String>,
+}
+
+#[derive(Default)]
+pub struct Filters {
+    pub failed: bool,
+    pub agent: bool,
+    pub bookmarked: bool,
+}
+
+pub struct App {
+    pub entries: Vec<Entry>,
+    pub bookmarks: BTreeSet<String>,
+    pub filters: Filters,
+    pub query: String,
+    pub selected: usize,
+    pub mode: Mode,
+    pub source: Source,
+    pub scroll: usize,
+    pub live: Option<Live>,
+    pub status: String,
+    /// Mode to return to after the re-run confirmation.
+    pub confirm_from: Mode,
+    matcher: Matcher,
+}
+
+impl App {
+    pub fn new(bookmarks: BTreeSet<String>) -> Self {
+        App {
+            entries: Vec::new(),
+            bookmarks,
+            filters: Filters::default(),
+            query: String::new(),
+            selected: 0,
+            mode: Mode::List,
+            source: Source::Snippet,
+            scroll: 0,
+            live: None,
+            status: String::new(),
+            confirm_from: Mode::List,
+            matcher: Matcher::new(Config::DEFAULT),
+        }
+    }
+
+    /// Indices into `entries` that pass the filters, oldest first.
+    pub fn visible(&mut self) -> Vec<usize> {
+        let pattern = (!self.query.is_empty())
+            .then(|| Pattern::parse(&self.query, CaseMatching::Smart, Normalization::Smart));
+        let mut buf = Vec::new();
+        let mut out = Vec::new();
+        for (i, e) in self.entries.iter().enumerate() {
+            if self.filters.failed && !e.failed() {
+                continue;
+            }
+            if self.filters.agent && e.actor != Actor::Agent {
+                continue;
+            }
+            if self.filters.bookmarked && !self.bookmarks.contains(&e.id) {
+                continue;
+            }
+            if let Some(p) = &pattern {
+                let hay = format!("{} {}", e.cmd, e.cwd.as_deref().unwrap_or(""));
+                if p.score(Utf32Str::new(&hay, &mut buf), &mut self.matcher).is_none() {
+                    continue;
+                }
+            }
+            out.push(i);
+        }
+        out
+    }
+
+    pub fn selected_entry(&mut self) -> Option<&Entry> {
+        let vis = self.visible();
+        vis.get(self.selected).map(|&i| &self.entries[i])
+    }
+
+    /// Run `change`, then keep the same entry selected (or clamp).
+    fn keep_selection(&mut self, change: impl FnOnce(&mut Self)) {
+        let id = self.selected_entry().map(|e| e.id.clone());
+        change(self);
+        let vis = self.visible();
+        self.selected = id
+            .and_then(|id| vis.iter().position(|&i| self.entries[i].id == id))
+            .unwrap_or_else(|| self.selected.min(vis.len().saturating_sub(1)));
+    }
+
+    /// Add new entries (ignoring ids already shown). Follows the newest block
+    /// when the selection was already on it.
+    pub fn push(&mut self, new: Vec<Entry>) {
+        if new.is_empty() {
+            return;
+        }
+        let vis = self.visible();
+        let following = vis.is_empty() || self.selected + 1 >= vis.len();
+        self.keep_selection(|a| {
+            for e in new {
+                if !a.entries.iter().any(|x| x.id == e.id) {
+                    a.entries.push(e);
+                }
+            }
+        });
+        if following {
+            self.selected = self.visible().len().saturating_sub(1);
+        }
+    }
+
+    pub fn detail_lines(&mut self) -> Vec<String> {
+        let source = self.source;
+        let Some(e) = self.selected_entry().cloned() else { return Vec::new() };
+        match source {
+            Source::Snippet => match &e.snippet {
+                Some(s) => s.lines().map(str::to_owned).collect(),
+                None => vec!["(the ledger recorded no output for this command)".into()],
+            },
+            Source::Live => match &self.live {
+                Some(l) if l.entry_id == e.id => match &l.lines {
+                    Ok(lines) if lines.is_empty() => vec!["(no output after the command)".into()],
+                    Ok(lines) => lines.clone(),
+                    Err(err) => vec![format!("live capture unavailable: {err}")],
+                },
+                _ => vec!["(capturing...)".into()],
+            },
+        }
+    }
+
+    /// Text for "copy output" from what is currently available (snippet, or
+    /// the sliced live capture when that is the shown source).
+    pub fn output_text(&mut self) -> Option<String> {
+        if self.mode == Mode::Detail && self.source == Source::Live {
+            let live = self.live.as_ref()?;
+            return live.lines.as_ref().ok().map(|l| l.join("\n"));
+        }
+        self.selected_entry().and_then(|e| e.snippet.clone())
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) -> Effect {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            return Effect::Quit;
+        }
+        match self.mode {
+            Mode::Search => self.search_key(key),
+            Mode::ConfirmRerun => self.confirm_key(key),
+            Mode::List | Mode::Detail => self.browse_key(key),
+        }
+    }
+
+    fn search_key(&mut self, key: KeyEvent) -> Effect {
+        match key.code {
+            KeyCode::Enter => self.mode = Mode::List,
+            KeyCode::Esc => {
+                self.keep_selection(|a| a.query.clear());
+                self.mode = Mode::List;
+            }
+            KeyCode::Backspace => self.keep_selection(|a| {
+                a.query.pop();
+            }),
+            KeyCode::Char(c) => self.keep_selection(|a| a.query.push(c)),
+            _ => {}
+        }
+        self.selected = self.selected.min(self.visible().len().saturating_sub(1));
+        Effect::None
+    }
+
+    fn confirm_key(&mut self, key: KeyEvent) -> Effect {
+        self.mode = self.confirm_from;
+        match key.code {
+            KeyCode::Char('y') | KeyCode::Enter => match self.selected_entry() {
+                Some(e) => Effect::Rerun(e.cmd.clone()),
+                None => Effect::None,
+            },
+            _ => {
+                self.status = "re-run cancelled".into();
+                Effect::None
+            }
+        }
+    }
+
+    fn browse_key(&mut self, key: KeyEvent) -> Effect {
+        let detail = self.mode == Mode::Detail;
+        let n = self.visible().len();
+        match key.code {
+            KeyCode::Char('q') => return Effect::Quit,
+            KeyCode::Char('o') => return Effect::Jump,
+            KeyCode::Char('y') => return Effect::CopyOutput,
+            KeyCode::Char('Y') => return Effect::CopyCommand,
+            KeyCode::Char('b') => return self.toggle_bookmark(),
+            KeyCode::Char('r') => return self.ask_rerun(),
+            KeyCode::Char('j') | KeyCode::Down if detail => self.scroll_by(1),
+            KeyCode::Char('k') | KeyCode::Up if detail => self.scroll_by(-1),
+            KeyCode::PageDown | KeyCode::Char(' ') if detail => self.scroll_by(15),
+            KeyCode::PageUp if detail => self.scroll_by(-15),
+            KeyCode::Char('g') | KeyCode::Home if detail => self.scroll = 0,
+            KeyCode::Char('G') | KeyCode::End if detail => self.scroll = usize::MAX,
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left if detail => {
+                self.mode = Mode::List;
+            }
+            KeyCode::Tab if detail => return self.toggle_source(),
+            KeyCode::Char('j') | KeyCode::Down => self.selected = (self.selected + 1).min(n.saturating_sub(1)),
+            KeyCode::Char('k') | KeyCode::Up => self.selected = self.selected.saturating_sub(1),
+            KeyCode::PageDown => self.selected = (self.selected + 10).min(n.saturating_sub(1)),
+            KeyCode::PageUp => self.selected = self.selected.saturating_sub(10),
+            KeyCode::Char('g') | KeyCode::Home => self.selected = 0,
+            KeyCode::Char('G') | KeyCode::End => self.selected = n.saturating_sub(1),
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => return self.expand(),
+            KeyCode::Char('/') => self.mode = Mode::Search,
+            KeyCode::Char('f') => self.keep_selection(|a| a.filters.failed = !a.filters.failed),
+            KeyCode::Char('a') => self.keep_selection(|a| a.filters.agent = !a.filters.agent),
+            KeyCode::Char('m') => self.keep_selection(|a| a.filters.bookmarked = !a.filters.bookmarked),
+            _ => {}
+        }
+        Effect::None
+    }
+
+    fn scroll_by(&mut self, d: isize) {
+        let max = self.detail_lines().len().saturating_sub(1);
+        self.scroll = self.scroll.min(max).saturating_add_signed(d).min(max);
+    }
+
+    fn expand(&mut self) -> Effect {
+        let Some(has_snippet) = self.selected_entry().map(|e| e.snippet.is_some()) else {
+            return Effect::None;
+        };
+        self.mode = Mode::Detail;
+        self.scroll = 0;
+        if has_snippet {
+            self.source = Source::Snippet;
+            Effect::None
+        } else {
+            self.source = Source::Live;
+            Effect::LoadLive
+        }
+    }
+
+    fn toggle_source(&mut self) -> Effect {
+        self.scroll = 0;
+        match self.source {
+            Source::Live => {
+                self.source = Source::Snippet;
+                Effect::None
+            }
+            Source::Snippet => {
+                self.source = Source::Live;
+                Effect::LoadLive
+            }
+        }
+    }
+
+    fn toggle_bookmark(&mut self) -> Effect {
+        let Some(id) = self.selected_entry().map(|e| e.id.clone()) else {
+            return Effect::None;
+        };
+        self.keep_selection(|a| {
+            if !a.bookmarks.remove(&id) {
+                a.bookmarks.insert(id);
+            }
+        });
+        Effect::BookmarksChanged
+    }
+
+    fn ask_rerun(&mut self) -> Effect {
+        let Some(cmd) = self.selected_entry().map(|e| e.cmd.clone()) else {
+            return Effect::None;
+        };
+        if cmd.chars().any(char::is_control) {
+            self.status = "refusing to re-run: command contains control characters or newlines".into();
+        } else {
+            self.confirm_from = self.mode;
+            self.mode = Mode::ConfirmRerun;
+        }
+        Effect::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ledger::parse_line;
+
+    fn app() -> App {
+        let mut a = App::new(BTreeSet::new());
+        let es: Vec<_> = include_str!("../fixtures/ledger.jsonl")
+            .lines()
+            .filter_map(parse_line)
+            .filter(|e| e.block == "block:01-origin")
+            .collect();
+        a.push(es);
+        a
+    }
+
+    fn key(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
+    }
+
+    fn cmds(a: &mut App) -> Vec<String> {
+        let v = a.visible();
+        v.iter().map(|&i| a.entries[i].cmd.clone()).collect()
+    }
+
+    #[test]
+    fn follows_newest_and_other_panes_are_excluded() {
+        let mut a = app();
+        assert_eq!(a.entries.len(), 7);
+        assert_eq!(a.selected_entry().unwrap().cmd, "echo done");
+    }
+
+    #[test]
+    fn failed_filter_keeps_nonzero_exits_only() {
+        let mut a = app();
+        a.handle_key(key('f'));
+        assert_eq!(cmds(&mut a), ["cargo test", "false", "npm run build"]);
+        a.handle_key(key('f'));
+        assert_eq!(a.visible().len(), 7);
+    }
+
+    #[test]
+    fn agent_filter_and_selection_is_kept() {
+        let mut a = app();
+        a.handle_key(key('a'));
+        assert_eq!(cmds(&mut a), ["rg TODO src", "npm run build"]);
+        assert_eq!(a.selected_entry().unwrap().cmd, "npm run build");
+    }
+
+    #[test]
+    fn fuzzy_search_matches_cmd_and_cwd() {
+        let mut a = app();
+        a.handle_key(key('/'));
+        for c in "cgtst".chars() {
+            a.handle_key(key(c));
+        }
+        assert_eq!(cmds(&mut a), ["cargo test"]);
+        a.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(a.visible().len(), 7);
+    }
+
+    #[test]
+    fn bookmark_toggle_and_filter() {
+        let mut a = app();
+        assert_eq!(a.handle_key(key('b')), Effect::BookmarksChanged);
+        a.handle_key(key('m'));
+        assert_eq!(cmds(&mut a), ["echo done"]);
+        a.handle_key(key('b'));
+        assert!(a.visible().is_empty());
+    }
+
+    #[test]
+    fn expand_without_snippet_asks_for_live_capture() {
+        let mut a = app();
+        a.handle_key(key('g'));
+        a.handle_key(key('j')); // cargo test (has snippet)
+        assert_eq!(a.handle_key(key('l')), Effect::None);
+        assert_eq!(a.source, Source::Snippet);
+        a.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        a.handle_key(key('G'));
+        a.handle_key(key('k')); // npm run build
+        a.handle_key(key('k')); // sleep 100: no snippet
+        assert_eq!(a.selected_entry().unwrap().cmd, "sleep 100");
+        assert_eq!(a.handle_key(key('l')), Effect::LoadLive);
+        assert_eq!(a.source, Source::Live);
+    }
+
+    #[test]
+    fn rerun_requires_confirmation() {
+        let mut a = app();
+        assert_eq!(a.handle_key(key('r')), Effect::None);
+        assert_eq!(a.mode, Mode::ConfirmRerun);
+        assert_eq!(a.handle_key(key('n')), Effect::None);
+        assert_eq!(a.mode, Mode::List);
+        a.handle_key(key('r'));
+        assert_eq!(a.handle_key(key('y')), Effect::Rerun("echo done".into()));
+    }
+
+    #[test]
+    fn rerun_refuses_control_characters() {
+        let mut a = App::new(BTreeSet::new());
+        a.push(vec![parse_line(r#"{"ts":1,"cmd":"a\nb","rex_block":"b"}"#).unwrap()]);
+        a.handle_key(key('r'));
+        assert_eq!(a.mode, Mode::List);
+        assert!(a.status.contains("refusing"));
+    }
+
+    #[test]
+    fn push_dedupes_by_id() {
+        let mut a = app();
+        let again = a.entries.clone();
+        a.push(again);
+        assert_eq!(a.entries.len(), 7);
+    }
+
+    #[test]
+    fn output_text_prefers_snippet_in_list() {
+        let mut a = app();
+        assert_eq!(a.output_text().as_deref(), Some("done"));
+        a.handle_key(key('G'));
+        a.handle_key(key('k'));
+        a.handle_key(key('k'));
+        assert_eq!(a.output_text(), None, "sleep 100 has no snippet");
+    }
+}

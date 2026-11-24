@@ -1,0 +1,197 @@
+-- rex-blocks: Lua side. Deliberately tiny; the TUI lives in the Rust sidecar.
+--
+-- Registers two actions:
+--   blocks_open  open the sidecar in a split next to a pane
+--   blocks_pick  palette-only fallback, works without the sidecar
+--
+-- Docs cited next to each rex.* call. Pages (all under https://www.superlogical.com/rex/docs/):
+--   [actions]  customize/actions.md       (rex.action, args, ctx, rex.ui.pick)
+--   [config]   customize/config.md        (require, load-time vs later)
+--   [lua-ref]  reference/lua.md           (rex.* function reference)
+--   [scripts]  automate/lua-scripts.md    (rex.session.new_split, rex.json)
+--   [api]      reference/api.md           (block.method)
+-- Limits [actions]: a custom action times out at 30s, a key-bound function at 5s.
+-- Both actions here finish in well under a second.
+
+local M = {}
+
+-- [actions] "Defining an Action": flavor for a shell block. [lua-ref] rex.layout.block.
+local SHELL = "com.superlogical.terminal.shell"
+
+local defaults = {
+  binary = "rex-blocks",   -- sidecar executable (absolute path recommended)
+  ledger = nil,            -- ledger JSONL path; nil = sidecar default
+  direction = "horizontal",
+  side = "after",
+  ratio = 0.5,
+  capture_format = nil,    -- "text" | "vt" | "html" (sidecar --capture-format)
+  wl_copy = false,         -- sidecar --wl-copy
+  bind = nil,              -- optional key for blocks_open, e.g. "ctrl+b>B"
+  pick_limit = 500,        -- most recent commands shown by blocks_pick
+  pick_bytes = 1048576,    -- how much of the ledger tail blocks_pick reads
+}
+
+local function merge(base, over)
+  local out = {}
+  for k, v in pairs(base) do out[k] = v end
+  for k, v in pairs(over or {}) do out[k] = v end
+  return out
+end
+
+local function expand_home(path)
+  if path == nil then return nil end
+  local home = os.getenv("HOME")
+  if home and path:sub(1, 2) == "~/" then return home .. path:sub(2) end
+  return path
+end
+
+-- Argv for the sidecar. Pure, unit-tested via `rex do -e`.
+function M.argv(opts, session, origin)
+  local argv = { opts.binary, "--session", session, "--origin", origin }
+  if opts.ledger then
+    argv[#argv + 1] = "--ledger"
+    argv[#argv + 1] = expand_home(opts.ledger)
+  end
+  if opts.capture_format then
+    argv[#argv + 1] = "--capture-format"
+    argv[#argv + 1] = opts.capture_format
+  end
+  if opts.wl_copy then argv[#argv + 1] = "--wl-copy" end
+  return argv
+end
+
+-- Build pick items from raw JSONL lines (newest first). Pure; never calls rex.ui.
+-- Schema: docs/LEDGER-SCHEMA.md. Returns items, commands (id -> command text).
+function M.pick_items(lines, origin, limit, filter)
+  filter = filter or {}
+  local items, cmds = {}, {}
+  for i = #lines, 1, -1 do
+    if #items >= limit then break end
+    -- [scripts] rex.json.decode reads JSON; pcall because ledger lines may be torn or junk.
+    local ok, e = pcall(rex.json.decode, lines[i])
+    if ok and type(e) == "table" and e.rex_block == origin and type(e.cmd) == "string" then
+      local cmd = e.cmd
+      local junk = cmd:match("^%s*$") or cmd:find("^PROMPT_COMMAND=") or cmd:find("^__rl_")
+      -- Control characters would act as keystrokes when typed at the prompt.
+      local unsafe = cmd:find("%c")
+      local failed = type(e.exit) == "number" and e.exit ~= 0
+      if not junk and not unsafe
+          and (not filter.failed or failed)
+          and (not filter.agent or e.actor == "agent") then
+        local id = tostring(#items + 1)
+        local sub = e.cwd or ""
+        if type(e.snippet) == "string" then
+          local first = e.snippet:match("[^\n]+")
+          if first then sub = sub .. "  |  " .. first end
+        end
+        items[#items + 1] = {
+          id = id,
+          title = cmd,
+          subtitle = sub,
+          -- [actions] "Asking for a Choice": icon must be one of the listed names.
+          icon = "terminal",
+          detail = (e.exit == nil) and "" or (e.exit == 0 and "ok" or ("exit " .. tostring(e.exit))),
+        }
+        cmds[id] = cmd
+      end
+    end
+  end
+  return items, cmds
+end
+
+-- Last `max_bytes` of a file as lines. The first line is dropped when the read
+-- started mid-file. [lua-ref] Lua 5.1 io library is available (io.popen is not).
+local function read_tail(path, max_bytes)
+  local f, err = io.open(path, "rb")
+  if not f then return nil, err end
+  local size = f:seek("end")
+  local start = math.max(0, size - max_bytes)
+  f:seek("set", start)
+  local data = f:read("*a") or ""
+  f:close()
+  local lines = {}
+  for line in data:gmatch("[^\n]+") do lines[#lines + 1] = line end
+  if start > 0 then table.remove(lines, 1) end
+  return lines
+end
+
+function M.setup(user)
+  local opts = merge(defaults, user)
+
+  -- [actions] name: lowercase letters, digits, underscores. args: a trailing ? marks optional.
+  -- [lua-ref] rex.action{...}
+  rex.action{
+    name = "blocks_open",
+    title = "Blocks: Open for This Pane",
+    description = "Open the rex-blocks sidecar in a split next to this pane.",
+    category = "Blocks",
+    keywords = "blocks warp commands history ledger",
+    args = { block = "string?", binary = "string?", focus = "boolean?" },
+    run = function(ctx, args)
+      -- [actions] ctx.block_id is the action's block, ctx.session_id its session.
+      local origin = args.block or ctx.block_id
+      if origin == nil then error("blocks_open: no origin block; pass block=ID", 0) end
+      if ctx.session_id == nil then error("blocks_open: no session in ctx", 0) end
+      local o = merge(opts, { binary = args.binary })
+      if args.binary == nil then o.binary = opts.binary end
+      -- [scripts] rex.session.new_split{...} with a rex.layout.block command; [lua-ref] same.
+      local split, err = rex.session.new_split{
+        anchor_id = origin,
+        direction = o.direction,
+        side = o.side,
+        ratio = o.ratio,
+        focus = args.focus ~= false,
+        layout = rex.layout.block{
+          flavor = SHELL,
+          options = { command = M.argv(o, ctx.session_id, origin) },
+        },
+      }
+      if err ~= nil then error(err, 0) end
+      return { block_id = split.block_ids[1], origin = origin }
+    end,
+  }
+
+  rex.action{
+    name = "blocks_pick",
+    title = "Blocks: Pick a Command",
+    description = "Palette-only list of this pane's recent commands; the choice is typed at the prompt without Enter. No sidecar needed.",
+    category = "Blocks",
+    keywords = "blocks warp commands history ledger",
+    args = { block = "string?", ledger = "string?", failed = "boolean?", agent = "boolean?" },
+    run = function(ctx, args)
+      local origin = args.block or ctx.block_id
+      if origin == nil then error("blocks_pick: no origin block; pass block=ID", 0) end
+      local path = expand_home(args.ledger or opts.ledger)
+      if path == nil then error("blocks_pick: set ledger in setup{} or pass ledger=PATH", 0) end
+      local lines, err = read_tail(path, opts.pick_bytes)
+      if lines == nil then error("blocks_pick: cannot read ledger: " .. tostring(err), 0) end
+      local items, cmds = M.pick_items(lines, origin, opts.pick_limit,
+        { failed = args.failed, agent = args.agent })
+      if #items == 0 then
+        -- [lua-ref] rex.log(level, message)
+        rex.log("info", "blocks_pick: no recorded commands for " .. origin)
+        return { count = 0 }
+      end
+      -- [actions] rex.ui.pick shows a list in the palette and returns the item id;
+      -- prompts only work inside an action (UNTESTED: needs a connected Rex app).
+      local id = rex.ui.pick{ title = "Blocks", placeholder = "Filter commands", items = items }
+      if id == nil then return end
+      -- [api] block.method calls a block method; `write` types text like the user
+      -- (no newline, so the command is not run). UNTESTED end to end.
+      local _, werr = rex.call("block.method", {
+        session_id = ctx.session_id,
+        block_id = origin,
+        method = "write",
+        args = { data = cmds[id] },
+      })
+      if werr ~= nil then error(werr, 0) end
+      return { typed = cmds[id] }
+    end,
+  }
+
+  -- [lua-ref] rex.bind(key, action[, args]) works at config load only.
+  if opts.bind then rex.bind(opts.bind, "blocks_open") end
+  return M
+end
+
+return M
