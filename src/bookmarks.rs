@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 pub fn default_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "rex-blocks").map(|d| d.data_dir().join("bookmarks.json"))
+    directories::ProjectDirs::from("", "", "rex-blocks")
+        .map(|d| d.data_dir().join("bookmarks.json"))
 }
 
 /// Missing or corrupt files read as empty: bookmarks are a convenience.

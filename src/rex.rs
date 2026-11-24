@@ -47,7 +47,16 @@ impl Rex {
     /// `rex capture --format text|vt|html`: screen plus scrollback (~64 MiB,
     /// alternate screen excluded). No per-command boundaries.
     pub fn capture(&self, block: &str, format: &str) -> Result<String> {
-        self.run(&["capture", "-s", &self.session, "-b", block, "--format", format, "--trim"])
+        self.run(&[
+            "capture",
+            "-s",
+            &self.session,
+            "-b",
+            block,
+            "--format",
+            format,
+            "--trim",
+        ])
     }
 
     /// `rex focus -s SESSION BLOCK` (positional; `-b` is not accepted).
@@ -59,15 +68,26 @@ impl Rex {
     /// compares the shell (`child`) with the `foreground` process.
     pub fn pane_state(&self, block: &str) -> Result<PaneState> {
         let raw = self.run(&["block", "call", "-s", &self.session, "-b", block, "process"])?;
-        Ok(pane_state_from(&serde_json::from_str(&raw).context("parse process result")?))
+        Ok(pane_state_from(
+            &serde_json::from_str(&raw).context("parse process result")?,
+        ))
     }
 
     /// Type text plus Enter into a block via the `write` block method.
     /// The docs example ends typed commands with "\r".
     pub fn type_line(&self, block: &str, line: &str) -> Result<()> {
         let args = json!({ "data": format!("{line}\r") }).to_string();
-        self.run(&["block", "call", "-s", &self.session, "-b", block, "write", &args])
-            .map(|_| ())
+        self.run(&[
+            "block",
+            "call",
+            "-s",
+            &self.session,
+            "-b",
+            block,
+            "write",
+            &args,
+        ])
+        .map(|_| ())
     }
 }
 
@@ -96,11 +116,17 @@ mod tests {
     #[test]
     fn busy_when_other_foreground() {
         let v = json!({"child":{"pid":10,"name":"bash"},"foreground":{"pid":99,"name":"less"}});
-        assert_eq!(pane_state_from(&v), PaneState::Busy("less is running in the pane".into()));
+        assert_eq!(
+            pane_state_from(&v),
+            PaneState::Busy("less is running in the pane".into())
+        );
     }
 
     #[test]
     fn busy_when_unknown() {
-        assert!(matches!(pane_state_from(&json!({"child":null})), PaneState::Busy(_)));
+        assert!(matches!(
+            pane_state_from(&json!({"child":null})),
+            PaneState::Busy(_)
+        ));
     }
 }

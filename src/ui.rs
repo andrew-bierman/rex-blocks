@@ -28,7 +28,11 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &View) {
     ])
     .areas(f.area());
     f.render_widget(header(app, view), head);
-    let shown = if app.mode == Mode::ConfirmRerun { app.confirm_from } else { app.mode };
+    let shown = if app.mode == Mode::ConfirmRerun {
+        app.confirm_from
+    } else {
+        app.mode
+    };
     match shown {
         Mode::Detail => detail(f, app, body),
         _ => list(f, app, body),
@@ -40,7 +44,11 @@ fn header<'a>(app: &mut App, view: &View) -> Paragraph<'a> {
     let shown = app.visible().len();
     let mut spans = vec![
         Span::styled(" blocks ", Style::new().bold().reversed()),
-        Span::raw(format!(" {} {shown}/{} ", short(view.origin), app.entries.len())),
+        Span::raw(format!(
+            " {} {shown}/{} ",
+            short(view.origin),
+            app.entries.len()
+        )),
     ];
     for (on, label) in [
         (app.filters.failed, "[failed]"),
@@ -54,7 +62,10 @@ fn header<'a>(app: &mut App, view: &View) -> Paragraph<'a> {
     if !app.query.is_empty() || app.mode == Mode::Search {
         spans.push(Span::styled(format!("/{}", app.query), Style::new().cyan()));
     }
-    spans.push(Span::styled(format!("  {}", view.tail_note), Style::new().dark_gray()));
+    spans.push(Span::styled(
+        format!("  {}", view.tail_note),
+        Style::new().dark_gray(),
+    ));
     Paragraph::new(Line::from(spans))
 }
 
@@ -72,7 +83,13 @@ fn list(f: &mut Frame, app: &mut App, area: ratatui::layout::Rect) {
     let now = now_secs();
     let items: Vec<ListItem> = vis
         .iter()
-        .map(|&i| item(&app.entries[i], app.bookmarks.contains(&app.entries[i].id), now))
+        .map(|&i| {
+            item(
+                &app.entries[i],
+                app.bookmarks.contains(&app.entries[i].id),
+                now,
+            )
+        })
         .collect();
     let mut state = ListState::default().with_selected(Some(app.selected));
     let list = List::new(items).highlight_style(Style::new().bg(Color::Indexed(238)));
@@ -102,10 +119,17 @@ fn item(e: &Entry, starred: bool, now: f64) -> ListItem<'static> {
     meta.push(fmt_age(now - e.ts));
     let mut lines = vec![
         Line::from(l1),
-        Line::styled(format!("    {}", meta.join(" · ")), Style::new().dark_gray()),
+        Line::styled(
+            format!("    {}", meta.join(" · ")),
+            Style::new().dark_gray(),
+        ),
     ];
     if let Some(s) = &e.snippet {
-        for l in s.lines().filter(|l| !l.trim().is_empty()).take(PREVIEW_LINES) {
+        for l in s
+            .lines()
+            .filter(|l| !l.trim().is_empty())
+            .take(PREVIEW_LINES)
+        {
             lines.push(Line::styled(format!("    │ {l}"), Style::new().dark_gray()));
         }
     }
@@ -116,7 +140,9 @@ fn item(e: &Entry, starred: bool, now: f64) -> ListItem<'static> {
 fn detail(f: &mut Frame, app: &mut App, area: ratatui::layout::Rect) {
     let lines = app.detail_lines();
     let source = app.source;
-    let Some(e) = app.selected_entry().cloned() else { return };
+    let Some(e) = app.selected_entry().cloned() else {
+        return;
+    };
     let label = match source {
         Source::Snippet if e.snippet_truncated => "ledger snippet (truncated)",
         Source::Snippet => "ledger snippet",
@@ -129,7 +155,9 @@ fn detail(f: &mut Frame, app: &mut App, area: ratatui::layout::Rect) {
     app.scroll = app.scroll.min(max);
     let text: Vec<Line> = lines.into_iter().map(Line::raw).collect();
     f.render_widget(
-        Paragraph::new(text).block(block).scroll((app.scroll as u16, 0)),
+        Paragraph::new(text)
+            .block(block)
+            .scroll((app.scroll as u16, 0)),
         area,
     );
 }
@@ -148,7 +176,10 @@ fn footer(app: &mut App) -> Paragraph<'static> {
         Mode::List => "j/k move · Enter expand · / search · f failed · a agent · m starred · y/Y copy · r re-run · b star · o jump · q quit".into(),
     };
     Paragraph::new(vec![
-        Line::styled(app.status.clone(), Style::new().add_modifier(Modifier::ITALIC)),
+        Line::styled(
+            app.status.clone(),
+            Style::new().add_modifier(Modifier::ITALIC),
+        ),
         Line::styled(hints, Style::new().dark_gray()),
     ])
 }
@@ -159,7 +190,10 @@ fn short(id: &str) -> String {
 }
 
 fn now_secs() -> f64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0)
 }
 
 pub fn fmt_duration(s: f64) -> String {

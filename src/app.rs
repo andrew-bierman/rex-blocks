@@ -108,7 +108,9 @@ impl App {
             }
             if let Some(p) = &pattern {
                 let hay = format!("{} {}", e.cmd, e.cwd.as_deref().unwrap_or(""));
-                if p.score(Utf32Str::new(&hay, &mut buf), &mut self.matcher).is_none() {
+                if p.score(Utf32Str::new(&hay, &mut buf), &mut self.matcher)
+                    .is_none()
+                {
                     continue;
                 }
             }
@@ -154,7 +156,9 @@ impl App {
 
     pub fn detail_lines(&mut self) -> Vec<String> {
         let source = self.source;
-        let Some(e) = self.selected_entry().cloned() else { return Vec::new() };
+        let Some(e) = self.selected_entry().cloned() else {
+            return Vec::new();
+        };
         match source {
             Source::Snippet => match &e.snippet {
                 Some(s) => s.lines().map(str::to_owned).collect(),
@@ -243,7 +247,9 @@ impl App {
                 self.mode = Mode::List;
             }
             KeyCode::Tab if detail => return self.toggle_source(),
-            KeyCode::Char('j') | KeyCode::Down => self.selected = (self.selected + 1).min(n.saturating_sub(1)),
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.selected = (self.selected + 1).min(n.saturating_sub(1))
+            }
             KeyCode::Char('k') | KeyCode::Up => self.selected = self.selected.saturating_sub(1),
             KeyCode::PageDown => self.selected = (self.selected + 10).min(n.saturating_sub(1)),
             KeyCode::PageUp => self.selected = self.selected.saturating_sub(10),
@@ -253,7 +259,9 @@ impl App {
             KeyCode::Char('/') => self.mode = Mode::Search,
             KeyCode::Char('f') => self.keep_selection(|a| a.filters.failed = !a.filters.failed),
             KeyCode::Char('a') => self.keep_selection(|a| a.filters.agent = !a.filters.agent),
-            KeyCode::Char('m') => self.keep_selection(|a| a.filters.bookmarked = !a.filters.bookmarked),
+            KeyCode::Char('m') => {
+                self.keep_selection(|a| a.filters.bookmarked = !a.filters.bookmarked)
+            }
             _ => {}
         }
         Effect::None
@@ -310,7 +318,8 @@ impl App {
             return Effect::None;
         };
         if cmd.chars().any(char::is_control) {
-            self.status = "refusing to re-run: command contains control characters or newlines".into();
+            self.status =
+                "refusing to re-run: command contains control characters or newlines".into();
         } else {
             self.confirm_from = self.mode;
             self.mode = Mode::ConfirmRerun;
@@ -420,7 +429,9 @@ mod tests {
     #[test]
     fn rerun_refuses_control_characters() {
         let mut a = App::new(BTreeSet::new());
-        a.push(vec![parse_line(r#"{"ts":1,"cmd":"a\nb","rex_block":"b"}"#).unwrap()]);
+        a.push(vec![
+            parse_line(r#"{"ts":1,"cmd":"a\nb","rex_block":"b"}"#).unwrap(),
+        ]);
         a.handle_key(key('r'));
         assert_eq!(a.mode, Mode::List);
         assert!(a.status.contains("refusing"));
