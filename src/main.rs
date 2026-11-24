@@ -18,7 +18,7 @@ use anyhow::{Context, Result, bail};
 use app::{App, Effect, Live, Mode, Source};
 use clap::{Parser, ValueEnum};
 use crossterm::event::{self, Event, KeyEventKind};
-use ledger::{Entry, Tailer};
+use ledger::{Entry, Ledger};
 use notify::{RecursiveMode, Watcher};
 use rex::{PaneState, Rex};
 
@@ -49,7 +49,7 @@ struct Args {
     /// Rex session id (defaults to the sidecar's own session, $REX_SESSION).
     #[arg(long, env = "REX_SESSION")]
     session: String,
-    /// Ledger JSONL path (schema: docs/LEDGER-SCHEMA.md).
+    /// Ledger directory (daily files in `commands/`) or one JSONL file (schema: docs/LEDGER-SCHEMA.md).
     #[arg(long, env = "REX_BLOCKS_LEDGER")]
     ledger: Option<PathBuf>,
     /// `rex` executable.
@@ -70,6 +70,14 @@ struct Args {
     /// With --list: only agent commands.
     #[arg(long)]
     agent: bool,
+    /// With --list: one JSON object per line (id, cmd, cwd, exit, actor, snippet_line) for
+    /// scripts that type a command at a prompt. Commands with control characters or
+    /// newlines are left out, since typing them would act as keystrokes.
+    #[arg(long)]
+    json: bool,
+    /// With --list: keep only the newest N matches.
+    #[arg(long)]
+    limit: Option<usize>,
 }
 
 fn main() -> Result<()> {
@@ -92,15 +100,41 @@ fn for_origin(entries: Vec<Entry>, origin: &str) -> Vec<Entry> {
 }
 
 fn list(args: &Args, ledger: &PathBuf) -> Result<()> {
-    let entries = for_origin(
-        Tailer::new(ledger).poll().context("read ledger")?,
-        &args.origin,
-    );
-    for e in entries
+    let mut l = Ledger::new(ledger);
+    let entries = for_origin(l.poll().context("read ledger")?, &args.origin);
+    if l.stats().total() > 0 {
+        eprintln!(
+            "rex-blocks: skipped {} unreadable ledger lines",
+            l.stats().total()
+        );
+    }
+    if l.older_not_loaded() {
+        eprintln!("rex-blocks: older ledger history was not loaded");
+    }
+    let mut shown: Vec<&Entry> = entries
         .iter()
         .filter(|e| !args.failed || e.failed())
         .filter(|e| !args.agent || e.actor == ledger::Actor::Agent)
-    {
+        .filter(|e| !args.json || !e.cmd.chars().any(char::is_control))
+        .collect();
+    if let Some(n) = args.limit {
+        shown.drain(..shown.len().saturating_sub(n));
+    }
+    for e in shown {
+        if args.json {
+            let first = e
+                .snippet
+                .as_deref()
+                .and_then(|s| s.lines().find(|l| !l.is_empty()));
+            println!(
+                "{}",
+                serde_json::json!({
+                    "id": e.id, "cmd": e.cmd, "cwd": e.cwd, "exit": e.exit,
+                    "actor": format!("{:?}", e.actor).to_lowercase(), "snippet_line": first,
+                })
+            );
+            continue;
+        }
         println!(
             "{}\t{}\t{}\t{}\t{}",
             e.exit.map_or("?".into(), |c| c.to_string()),
@@ -121,18 +155,21 @@ fn run(
     ledger_path: PathBuf,
     bm_path: Option<PathBuf>,
 ) -> Result<()> {
-    let mut tail = Tailer::new(&ledger_path);
+    let mut tail = Ledger::new(&ledger_path);
     // notify wakes the loop early; polling every second is the fallback and
     // also covers a missing parent directory or a watcher failure.
     let (tx, rx) = mpsc::channel();
-    let _watcher = ledger_path.parent().and_then(|dir| {
+    let _watcher = {
         let mut w = notify::recommended_watcher(move |_| {
             let _ = tx.send(());
         })
-        .ok()?;
-        w.watch(dir, RecursiveMode::NonRecursive).ok()?;
-        Some(w)
-    });
+        .ok();
+        let ok = w.as_mut().is_some_and(|w| {
+            w.watch(&tail.watch_root(), RecursiveMode::Recursive)
+                .is_ok()
+        });
+        w.filter(|_| ok)
+    };
     let tail_note = format!(
         "{} ({})",
         ledger_path.display(),
@@ -150,6 +187,8 @@ fn run(
                 Ok(new) => app.push(for_origin(new, &args.origin)),
                 Err(e) => app.status = format!("ledger read failed: {e}"),
             }
+            app.skipped = tail.stats().total();
+            app.older_not_loaded = tail.older_not_loaded();
         }
         term.draw(|f| {
             ui::draw(
@@ -220,8 +259,8 @@ fn apply(
         }
         Effect::Rerun(cmd) => match rex.pane_state(&args.origin)? {
             PaneState::Idle => {
-                rex.type_line(&args.origin, &cmd)?;
-                app.status = format!("typed into the origin pane: {cmd}");
+                rex.rerun(&args.origin, &cmd)?;
+                app.status = format!("ran in the origin pane: {cmd}");
             }
             PaneState::Busy(why) => bail!("not re-running: {why}"),
         },
@@ -230,17 +269,26 @@ fn apply(
             else {
                 return Ok(());
             };
-            let lines = rex
+            let cap = rex
                 .capture(&args.origin, "text")
-                .map_err(|e| format!("{e:#}"))
-                .and_then(|cap| {
-                    slice::slice_after_command(&cap, &cmd)
-                        .map(|l| l.into_iter().map(str::to_owned).collect())
-                        .ok_or_else(|| "command not found in scrollback (scrolled out, alternate screen, or unrecognised prompt)".to_string())
-                });
+                .map_err(|e| format!("{e:#}"));
+            let (lines, repeated) = match cap {
+                Err(e) => (Err(e), false),
+                Ok(cap) => match slice::slice_after_command(&cap, &cmd) {
+                    Some(s) => (
+                        Ok(s.lines.into_iter().map(str::to_owned).collect()),
+                        s.repeated,
+                    ),
+                    None => (
+                        Err("command not found at a prompt line in the scrollback (scrolled out, wrapped, alternate screen, or unrecognised prompt)".to_string()),
+                        false,
+                    ),
+                },
+            };
             app.live = Some(Live {
                 entry_id: id,
                 lines,
+                repeated,
             });
         }
     }

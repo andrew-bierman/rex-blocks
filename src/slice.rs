@@ -6,28 +6,71 @@
 //! It is wrong for repeated commands, multi-line commands, wrapped commands and
 //! prompts without a stable token. The UI labels the result "heuristic".
 
-pub fn slice_after_command<'a>(capture: &'a str, cmd: &str) -> Option<Vec<&'a str>> {
+/// Result of a successful slice.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Slice<'a> {
+    pub lines: Vec<&'a str>,
+    /// More than one prompt line ended in this command; the last was used.
+    pub repeated: bool,
+}
+
+/// A prompt ends in a symbol word (`$`, `%`, `#`, `>`, `❯`, `✗`, or `~/a$`), not
+/// in a plain word. The symbol can change with the last exit status, so it is
+/// not learned from one line.
+fn prompt_symbol(word: &str) -> bool {
+    word.chars()
+        .last()
+        .is_some_and(|c| !c.is_alphanumeric() && !"/._-~,;:".contains(c))
+}
+
+/// The prompt symbol if `l` is a prompt line ending in `first`.
+fn symbol_of<'a>(l: &'a str, first: &str) -> Option<&'a str> {
+    l.trim_end()
+        .strip_suffix(first)
+        .and_then(|prefix| {
+            (prefix.is_empty() || prefix.ends_with(char::is_whitespace))
+                .then(|| prefix.split_whitespace().last())
+                .flatten()
+        })
+        .filter(|w| prompt_symbol(w))
+}
+
+/// Output of `cmd` from a `rex capture --format text` of the pane. A line only
+/// counts as the command's line when it looks like a prompt: a non-empty prefix
+/// whose last word is a prompt symbol. So an output line such as `tools` is
+/// never taken for `ls`, and a capture with no prompt gives `None`. Output ends
+/// at the next line containing one of the prompt symbols seen.
+pub fn slice_after_command<'a>(capture: &'a str, cmd: &str) -> Option<Slice<'a>> {
     let first = cmd.lines().next()?.trim();
     if first.is_empty() {
         return None;
     }
     let lines: Vec<&str> = capture.lines().collect();
-    let at = lines.iter().rposition(|l| l.trim_end().ends_with(first))?;
-    let line = lines[at].trim_end();
-    let prefix = line[..line.len() - first.len()].trim_end();
-    let token = prefix.split_whitespace().last();
+    let symbol_of = |l: &'a str| symbol_of(l, first);
+    let hits: Vec<usize> = (0..lines.len())
+        .filter(|&i| symbol_of(lines[i]).is_some())
+        .collect();
+    let at = *hits.last()?;
+    let mut symbols: Vec<&str> = hits.iter().filter_map(|&i| symbol_of(lines[i])).collect();
+    // The live prompt (last line) may carry a different symbol, e.g. after a failure.
+    if let Some(last) = lines.iter().rev().find(|l| !l.trim().is_empty())
+        && let Some(w) = last.split_whitespace().last()
+        && prompt_symbol(w)
+    {
+        symbols.push(w);
+    }
     let mut out: Vec<&str> = lines[at + 1..]
         .iter()
-        .take_while(|l| match token {
-            Some(t) => !l.split_whitespace().any(|w| w == t),
-            None => true,
-        })
+        .take_while(|l| !l.split_whitespace().any(|w| symbols.contains(&w)))
         .copied()
         .collect();
     while out.last().is_some_and(|l| l.trim().is_empty()) {
         out.pop();
     }
-    Some(out)
+    Some(Slice {
+        lines: out,
+        repeated: hits.len() > 1,
+    })
 }
 
 #[cfg(test)]
@@ -36,33 +79,72 @@ mod tests {
 
     const CAP: &str = "~/a $ echo hi\nhi\n~/a $ seq 1 3\n1\n2\n3\n~/a $ false\n~/a $ ";
 
+    fn lines(cap: &'static str, cmd: &str) -> Vec<&'static str> {
+        slice_after_command(cap, cmd).unwrap().lines
+    }
+
     #[test]
     fn slices_up_to_next_prompt() {
-        assert_eq!(
-            slice_after_command(CAP, "seq 1 3").unwrap(),
-            ["1", "2", "3"]
-        );
-        assert_eq!(slice_after_command(CAP, "echo hi").unwrap(), ["hi"]);
-        assert!(slice_after_command(CAP, "false").unwrap().is_empty());
+        assert_eq!(lines(CAP, "seq 1 3"), ["1", "2", "3"]);
+        assert_eq!(lines(CAP, "echo hi"), ["hi"]);
+        assert!(lines(CAP, "false").is_empty());
     }
 
     #[test]
-    fn takes_the_last_occurrence() {
+    fn takes_the_last_occurrence_and_says_it_was_repeated() {
         let cap = "$ ls\nold\n$ ls\nnew\n$ ";
-        assert_eq!(slice_after_command(cap, "ls").unwrap(), ["new"]);
+        let s = slice_after_command(cap, "ls").unwrap();
+        assert_eq!(s.lines, ["new"]);
+        assert!(s.repeated);
+        assert!(!slice_after_command(CAP, "echo hi").unwrap().repeated);
     }
 
     #[test]
-    fn missing_command_is_none() {
+    fn output_line_that_ends_like_the_command_is_not_a_prompt() {
+        // `ls` printed a file called "tools"; that line must not match `ls`.
+        let cap = "$ ls\ntools\nsrc\n$ ";
+        assert_eq!(lines(cap, "ls"), ["tools", "src"]);
+        // ...and a bare output line equal to the command is not a prompt either.
+        let cap = "$ echo ls\nls\n$ ";
+        assert!(slice_after_command(cap, "ls").is_none());
+    }
+
+    #[test]
+    fn missing_or_unlearnable_is_none() {
         assert!(slice_after_command(CAP, "nope").is_none());
         assert!(slice_after_command(CAP, "  ").is_none());
+        // no prompt on screen at all: nothing to anchor on
+        assert!(slice_after_command("ls\na\nb\n\n", "ls").is_none());
     }
 
     #[test]
-    fn no_prompt_token_takes_the_rest() {
-        assert_eq!(
-            slice_after_command("ls\na\nb\n\n", "ls").unwrap(),
-            ["a", "b"]
+    fn live_prompt_with_the_command_still_typed_is_handled() {
+        let cap = "~/a $ echo hi\nhi\n~/a $ echo hi";
+        assert!(
+            slice_after_command(cap, "echo hi")
+                .unwrap()
+                .lines
+                .is_empty()
         );
+    }
+
+    #[test]
+    fn real_rex_capture_fixture() {
+        let cap = include_str!("../fixtures/capture-real.txt");
+        assert_eq!(
+            slice_after_command(cap, "echo smoke-live").unwrap().lines,
+            ["smoke-live"]
+        );
+        assert_eq!(
+            slice_after_command(cap, "seq 1 3").unwrap().lines,
+            ["1", "2", "3"]
+        );
+    }
+
+    #[test]
+    fn wrapped_command_is_not_found() {
+        // a command wrapped over two screen lines never ends the first line with the full text
+        let cap = "$ echo aaaaaaaaaa\nbbbbbbbbbb\naaaaaaaaaa bbbbbbbbbb\n$ ";
+        assert!(slice_after_command(cap, "echo aaaaaaaaaa bbbbbbbbbb").is_none());
     }
 }
