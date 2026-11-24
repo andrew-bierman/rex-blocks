@@ -43,6 +43,7 @@ eq(M.pick_failed("no_client"), true, "no_client is reported")
 eq(M.pick_failed(nil), false, "no reason is quiet")
 local la = M.list_argv({ binary = "b", pick_limit = 5 }, "S", "B", { failed = true, ledger = "/l" })
 eq(table.concat(la, " "), "b --list --json --session S --origin B --limit 5 --ledger /l --failed", "list argv")
+eq(table.concat(M.type_argv({ binary = "b" }, "S", "B", "ls -l"), "|"), "b|--type-command|ls -l|--session|S|--origin|B", "type argv")
 
 local argv = M.argv({ binary = "/b/rex-blocks", ledger = "/l.jsonl", capture_format = "vt", wl_copy = true }, "S", "B")
 eq(table.concat(argv, " "), "/b/rex-blocks --session S --origin B --ledger /l.jsonl --capture-format vt --wl-copy", "argv")

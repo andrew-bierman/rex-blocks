@@ -99,6 +99,11 @@ function M.list_argv(opts, session, origin, args)
   return argv
 end
 
+-- Argv for `rex-blocks --type-command`. Pure.
+function M.type_argv(opts, session, origin, cmd)
+  return { opts.binary, "--type-command", cmd, "--session", session, "--origin", origin }
+end
+
 -- Why a pick returned nothing: only "cancelled" is the user's own doing.
 -- [lua-ref] rex.ui.pick returns nil plus a reason (timeout, no_client, unsupported, failed).
 function M.pick_failed(reason)
@@ -174,15 +179,11 @@ function M.setup(user)
         end
         return { cancelled = true, reason = reason }
       end
-      -- [api] block.method calls a block method; `write` types text like the user
-      -- (no newline, so the command is not run). UNTESTED end to end.
-      local _, werr = rex.call("block.method", {
-        session_id = ctx.session_id,
-        block_id = origin,
-        method = "write",
-        args = { data = cmds[id] },
-      })
-      if werr ~= nil then error(werr, 0) end
+      -- Typing goes through `rex-blocks --type-command`, which refuses when a program
+      -- is running, clears the line, and reads it back before leaving it unexecuted.
+      local t, terr = rex.exec(M.type_argv(opts, ctx.session_id, origin, cmds[id]), { timeout = 10 })
+      if t == nil then error("blocks_pick: cannot run " .. tostring(opts.binary) .. ": " .. tostring(terr), 0) end
+      if not t.ok then error("blocks_pick: " .. tostring(t.stderr), 0) end
       return { typed = cmds[id] }
     end,
   }
