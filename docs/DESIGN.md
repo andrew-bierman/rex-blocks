@@ -16,13 +16,13 @@ ledger, typing the chosen command at the prompt.
 ## Architecture
 
 ```
-ledger.jsonl --(Tailer: notify + 1s poll)--> adapter (ledger.rs) --> App (app.rs, pure)
+ledger dir/file --(Ledger/Tailer: notify + 1s poll)--> adapter (ledger.rs) --> App (app.rs, pure)
                                                                       |  Effects
 rex CLI <--(rex.rs: capture, focus, block call)------ main.rs -------+--> clip.rs (OSC 52)
                                            ui.rs (ratatui) <-- App state
 ```
 
-- `ledger.rs`: schema v1 parse + `Tailer`. The only file that knows the format.
+- `ledger.rs`: line parsing (legacy and hook shapes), `Tailer` (one file) and `Ledger` (a directory of day files). The only file that knows the format.
 - `app.rs`: state and keys; returns `Effect`s so it is unit-testable without a
   terminal or Rex.
 - `rex.rs`: shells out to the `rex` CLI (no hand-rolled socket protocol).
@@ -30,11 +30,14 @@ rex CLI <--(rex.rs: capture, focus, block call)------ main.rs -------+--> clip.r
 
 ## Spike findings (Rex 0.1.0-preview.22, API revision 19)
 
-1. **Ledger fields.** `findings.md` and `~/Code/rex-ledger/docs/DESIGN.md` did not
-   exist. The raw hook sample has `ts, end, exit, cwd, cmd, host, pid, ppid,
-   rex_block, rex_session`: no snippet, no human/agent flag. We define schema v1
-   ([LEDGER-SCHEMA.md](LEDGER-SCHEMA.md)) with those optional. The hook's `cmd`
-   can be junk (`PROMPT_COMMAND=__rl_precmd`), filtered in the adapter.
+1. **Ledger fields.** Originally `findings.md` and `~/Code/rex-ledger/docs/DESIGN.md`
+   did not exist and the schema was defined here from raw spike samples. That claim
+   is stale: `~/Code/rex-ledger/hooks/ledger.sh` now writes `v:1` lines with ms
+   timestamps, `dur_ms`, `block`/`session` and daily files under `commands/`, and the
+   adapter reads that shape (and the legacy one). `rex-ledger/docs/DESIGN.md` and
+   `findings.md` are still absent, so alignment is to the hook, not to a design doc.
+   See [LEDGER-SCHEMA.md](LEDGER-SCHEMA.md). The hook's `cmd` can be junk
+   (`PROMPT_COMMAND=__rl_precmd`), filtered in the adapter.
 2. **Tailing.** An offset-based reader that parses only up to the last newline and
    buffers the tail read 3000/3000 lines intact against a concurrent `O_APPEND`
    writer (lines to 70 KB, some written in two `write()` calls). inotify is
@@ -121,8 +124,8 @@ Warp's blocks were the product reference only.
 
 ## Roadmap (not built)
 
-1. Reconcile with the final `rex-ledger` schema (snippet, actor, ids) and drop the
-   guessed default path.
+1. Reconcile with rex-ledger's final `docs/DESIGN.md` once it exists (snippet, actor,
+   `trunc` entries should not be re-runnable).
 2. Confirm clipboard behaviour per client (local Linux, Mac over Tailscale); add a
    `clipboard_written` round trip check.
 3. Better output boundaries if Rex ever exposes OSC 133 marks or per-command ranges.

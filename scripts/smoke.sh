@@ -52,6 +52,30 @@ key G; key k; key Enter; screen | grep -q "live capture (heuristic" || fail "no 
 key Escape; key f; screen | grep -q "make test" || fail "failed filter"; key f
 key G; key r; screen | grep -q "Re-run" || fail "no confirm prompt"; key y
 sleep 1; rex capture -s "$S" -b "$O" --trim | grep -q "appended-live" || fail "re-run did not reach origin pane"
+# Re-run must not merge with text already typed at the prompt (regression: it once
+# executed "echo PARTIAL echo RERUN-CMD"). Type partial input, then re-run and
+# check the exact command that ran.
+append_entry() { python3 - "$O" "$S" "$1" >> "$D/ledger.jsonl" <<'PY'
+import sys, json, time
+print(json.dumps(dict(ts=time.time(), exit=0, cmd=sys.argv[3], rex_block=sys.argv[1])))
+PY
+}
+append_entry "echo rerun-exact"; sleep 1.5
+rex send -s "$S" -b "$O" 'echo PARTIAL '
+key G; screen | grep -q "echo rerun-exact" || fail "new entry not listed"
+key r; screen | grep -q "CURRENT directory" || fail "confirm prompt does not mention the directory"
+key y; sleep 2.5
+OUT=$(rex capture -s "$S" -b "$O" --trim)
+grep -qx 'rerun-exact' <<<"$OUT" || fail "re-run with partial input did not run the exact command"
+grep -q 'PARTIAL' <<<"$OUT" && fail "partial input leaked into the re-run command"
+
+# Busy refusal: a foreground program owns the pane, so re-run must refuse.
+append_entry "echo busy-should-not-run"; sleep 1.5
+rex send -s "$S" -b "$O" 'sleep 30'; rex send-key -s "$S" -b "$O" enter; sleep 1
+key G; key r; key y; sleep 1
+screen | grep -q "not re-running" || fail "busy pane was not refused"
+rex send-key -s "$S" -b "$O" ctrl+c; sleep 0.5
+grep -qx 'busy-should-not-run' <<<"$(rex capture -s "$S" -b "$O" --trim)" && fail "busy re-run typed anyway"
 key o; screen | grep -q "focused the origin" || fail "jump"
 key q; sleep 1
 rex block ls -s "$S" | grep -q "${X##*-}" && fail "sidecar still open after q"
