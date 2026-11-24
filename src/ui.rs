@@ -4,7 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::{
     Frame,
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
@@ -72,7 +72,7 @@ fn header<'a>(app: &mut App, view: &View) -> Paragraph<'a> {
     Paragraph::new(Line::from(spans))
 }
 
-fn list(f: &mut Frame, app: &mut App, area: ratatui::layout::Rect) {
+fn list(f: &mut Frame, app: &mut App, area: Rect) {
     let vis = app.visible();
     if vis.is_empty() {
         let msg = if app.entries.is_empty() && app.skipped > 0 {
@@ -142,7 +142,7 @@ fn item(e: &Entry, starred: bool, now: f64) -> ListItem<'static> {
     ListItem::new(lines)
 }
 
-fn detail(f: &mut Frame, app: &mut App, area: ratatui::layout::Rect) {
+fn detail(f: &mut Frame, app: &mut App, area: Rect) {
     let lines = app.detail_lines();
     let source = app.source;
     let Some(e) = app.selected_entry().cloned() else {

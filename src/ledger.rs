@@ -19,6 +19,16 @@ pub enum Actor {
     Unknown,
 }
 
+impl Actor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Actor::Human => "human",
+            Actor::Agent => "agent",
+            Actor::Unknown => "unknown",
+        }
+    }
+}
+
 /// One command, normalised from a ledger line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
