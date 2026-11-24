@@ -34,7 +34,12 @@ X=$(rex do init.lua --action blocks_open -s "$S" -b "$O" binary="$BIN" ledger="$
   | python3 -c 'import sys,json;print(json.load(sys.stdin)["block_id"])')
 sleep 1
 screen() { rex capture -s "$S" -b "$X" --trim; }
-key() { rex send -s "$S" -b "$X" "$1"; sleep 0.5; }
+# Single characters are typed literally (so Y stays Y); names are sent as key presses.
+key() {
+  if [ "${#1}" -eq 1 ]; then rex send -s "$S" -b "$X" "$1"
+  else rex send-key -s "$S" -b "$X" "$(tr A-Z a-z <<<"$1")"; fi
+  sleep 0.5
+}
 
 screen | grep -q "echo smoke-one" || fail "blocks not listed"
 python3 - "$O" "$S" >> "$D/ledger.jsonl" <<'PY'
