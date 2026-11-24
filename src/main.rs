@@ -102,10 +102,10 @@ fn list(args: &Args, ledger: &PathBuf) -> Result<()> {
         .filter(|e| !args.agent || e.actor == ledger::Actor::Agent)
     {
         println!(
-            "{}\t{}\t{:?}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}",
             e.exit.map_or("?".into(), |c| c.to_string()),
             e.duration().map_or("-".into(), ui::fmt_duration),
-            e.actor,
+            format!("{:?}", e.actor).to_lowercase(),
             e.cwd.as_deref().unwrap_or("-"),
             e.cmd
         );
