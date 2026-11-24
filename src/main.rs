@@ -10,7 +10,7 @@ mod slice;
 mod ui;
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -99,7 +99,7 @@ fn for_origin(entries: Vec<Entry>, origin: &str) -> Vec<Entry> {
     entries.into_iter().filter(|e| e.block == origin).collect()
 }
 
-fn list(args: &Args, ledger: &PathBuf) -> Result<()> {
+fn list(args: &Args, ledger: &Path) -> Result<()> {
     let mut l = Ledger::new(ledger);
     let entries = for_origin(l.poll().context("read ledger")?, &args.origin);
     if l.stats().total() > 0 {
@@ -130,7 +130,7 @@ fn list(args: &Args, ledger: &PathBuf) -> Result<()> {
                 "{}",
                 serde_json::json!({
                     "id": e.id, "cmd": e.cmd, "cwd": e.cwd, "exit": e.exit,
-                    "actor": format!("{:?}", e.actor).to_lowercase(), "snippet_line": first,
+                    "actor": e.actor.as_str(), "snippet_line": first,
                 })
             );
             continue;
@@ -139,7 +139,7 @@ fn list(args: &Args, ledger: &PathBuf) -> Result<()> {
             "{}\t{}\t{}\t{}\t{}",
             e.exit.map_or("?".into(), |c| c.to_string()),
             e.duration().map_or("-".into(), ui::fmt_duration),
-            format!("{:?}", e.actor).to_lowercase(),
+            e.actor.as_str(),
             e.cwd.as_deref().unwrap_or("-"),
             e.cmd
         );
@@ -226,7 +226,7 @@ fn apply(
     app: &mut App,
     args: &Args,
     rex: &Rex,
-    bm_path: Option<&std::path::Path>,
+    bm_path: Option<&Path>,
 ) -> Result<()> {
     match effect {
         Effect::None | Effect::Quit => {}
