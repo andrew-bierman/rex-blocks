@@ -14,7 +14,7 @@ end
 local root = os.getenv("REX_BLOCKS_DIR") or "."
 local bin = os.getenv("REX_BLOCKS_BIN") or (root .. "/target/debug/rex-blocks")
 local function list(ledger, origin, extra)
-  local argv = { bin, "--list", "--json", "--session", "S", "--origin", origin, "--ledger", ledger }
+  local argv = { bin, "--list", "--json", "--session", "session:01", "--origin", origin, "--ledger", ledger }
   for _, a in ipairs(extra or {}) do argv[#argv + 1] = a end
   local r, err = rex.exec(argv)
   if r == nil then error("cannot run " .. bin .. ": " .. tostring(err), 0) end
