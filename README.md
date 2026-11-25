@@ -156,3 +156,7 @@ Known limits:
 - [CLI](https://www.superlogical.com/rex/docs/reference/cli.md): `rex capture`, `rex focus`, `rex block call`, `rex do`, `rex config check`
 
 More: [docs/DESIGN.md](docs/DESIGN.md), [docs/LEDGER-SCHEMA.md](docs/LEDGER-SCHEMA.md).
+
+## License
+
+GPL-3.0-only (SPDX: `GPL-3.0-only`). See [LICENSE](LICENSE).
