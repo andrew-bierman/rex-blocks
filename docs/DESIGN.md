@@ -30,20 +30,20 @@ rex CLI <--(rex.rs: capture, focus, block call)------ main.rs -------+--> clip.r
 
 ## Findings (Rex 0.1.0-preview.22, API revision 19)
 
-1. **Ledger fields.** Originally `findings.md` and rex-ledger's `docs/DESIGN.md`
-   did not exist and the schema was defined here from raw samples. That claim
-   is stale: rex-ledger's `hooks/ledger.sh` now writes `v:1` lines with ms
-   timestamps, `dur_ms`, `block`/`session` and daily files under `commands/`, and the
-   adapter reads that shape (and the legacy one). `rex-ledger/docs/DESIGN.md` and
-   `findings.md` are still absent, so alignment is to the hook, not to a design doc.
-   See [LEDGER-SCHEMA.md](LEDGER-SCHEMA.md). The hook's `cmd` can be junk
+1. **Ledger fields.** The adapter reads rex-ledger's hook output: `v:1` lines with
+   ms timestamps, `dur_ms`, `block`/`session`, in daily files under `commands/`. It
+   also reads an older shape. rex-ledger has no design doc yet, so the adapter
+   aligns to the hook, not to a spec. See [LEDGER-SCHEMA.md](LEDGER-SCHEMA.md). The hook's `cmd` can be junk
    (`PROMPT_COMMAND=__rl_precmd`), filtered in the adapter.
 2. **Tailing.** An offset-based reader that parses only up to the last newline and
-   buffers the tail read 3000/3000 lines intact against a concurrent `O_APPEND`
-   writer (lines to 70 KB, some written in two `write()` calls). inotify is
-   available. This is covered by a unit test in the crate too.
+   buffers the tail. A one-off manual check read 3000/3000 lines intact against a
+   concurrent `O_APPEND` writer (lines to 70 KB, some written in two `write()`
+   calls). The unit test `tail_reads_appends_from_a_concurrent_writer_intact` covers
+   2000 short lines, some written in two `write()` calls. It does not cover 70 KB
+   lines. inotify is available.
 3. **Full output.** `rex capture` returns whole-pane scrollback (~100k lines;
-   300k-line command captured ~96k lines in ~0.17 s) with **no per-command
+   in a one-off manual measurement on Rex preview.22 on 2026-11-24, a 300k-line
+   command captured ~96k lines in ~0.17 s; no test reproduces this) with **no per-command
    boundaries**, and only the visible 24 lines under alternate screen. So the
    ledger snippet is primary, and scrollback is best-effort via prompt matching
    (`slice.rs`), labelled heuristic. `block.method format` with `max_bytes` plus
@@ -84,8 +84,7 @@ scrollback is not available for TUIs/alternate screen (labelled unavailable).
 
 ## Prior art and libraries
 
-Preferred maintained crates over hand-rolled code (versions checked on crates.io on
-2026-11-24):
+Maintained crates are preferred over hand-rolled code:
 
 | Need | Choice | Why / alternatives |
 | --- | --- | --- |
@@ -107,12 +106,10 @@ slicer (no library can know this user's prompt), the `rex` CLI wrapper (the cont
 API has no Rust SDK in the docs; shelling out matches how rex-rune/tui and the smoke test
 worked).
 
-Rex-side prior art: rex-rune/tui (MIT, "Copyright (c) 2026 shuv") was read
-for conventions (crate set, OSC 52 form, edition 2024, mise task layout). Nothing was
-copied. rex-rune-community is a rex-tui fork, not a Lua plugin collection; no
-other Rex Lua plugin conventions were found, so the Lua layout follows the Rex docs:
-a module under `lua/`, loaded with `require` ([Configuration File](https://www.superlogical.com/rex/docs/customize/config.md)).
-Warp's blocks were the product reference only.
+Rex-side prior art: rex-rune/tui (MIT) uses the same crate set, OSC 52 form,
+edition 2024 and mise task layout. No code was copied. The Lua layout follows the Rex
+docs: a module under `lua/`, loaded with `require`
+([Configuration File](https://www.superlogical.com/rex/docs/customize/config.md)).
 
 ## Lua notes found while testing
 
