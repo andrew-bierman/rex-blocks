@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Live smoke test against a running Rex server, in a throwaway session labelled
-# "spike-rex-blocks" that this script creates and kills. It never touches other
+# "polish-rex-blocks" that this script creates and kills. It never touches other
 # sessions and opens no windows on a desktop (the session has no client of its own).
 #
 #   cargo build --release && scripts/smoke.sh
@@ -14,7 +14,7 @@ D=${XDG_CACHE_HOME:-$HOME/.cache}/rex-blocks/smoke
 mkdir -p "$D"
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-NEW=$(rex session new spike-rex-blocks --json --keep-open)
+NEW=$(rex session new polish-rex-blocks --json --keep-open)
 S=$(python3 -c 'import sys,json;print(json.load(sys.stdin)["session_id"])' <<<"$NEW")
 trap 'rex session kill "$S" >/dev/null 2>&1 || true' EXIT
 O=$(python3 -c 'import sys,json;print(json.load(sys.stdin)["initial_windows"][0]["block_ids"][0])' <<<"$NEW")

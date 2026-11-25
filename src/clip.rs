@@ -1,7 +1,7 @@
 //! Clipboard copy from a sidecar.
 //!
 //! Primary: OSC 52 written to our own stdout. Rex's server turns it into a
-//! `clipboard_written` block event (observed in the spike); whether a given Rex
+//! `clipboard_written` block event (observed); whether a given Rex
 //! client then writes the system clipboard is client-dependent and UNTESTED.
 //! Same escape form as rex-rune/tui (`ESC ] 52 ; c ; <b64> ESC \`).
 //!

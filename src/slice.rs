@@ -1,6 +1,6 @@
 //! Best-effort slicing of one command's output out of a whole-pane capture.
 //!
-//! `rex capture` has no per-command boundaries (spike finding), so this is a
+//! `rex capture` has no per-command boundaries, so this is a
 //! heuristic: find the last line ending in the command, learn the prompt token
 //! from that line, and stop at the next line that contains the same token.
 //! It is wrong for repeated commands, multi-line commands, wrapped commands and

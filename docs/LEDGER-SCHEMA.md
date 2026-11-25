@@ -7,7 +7,7 @@ field. Fixtures: `fixtures/ledger.jsonl` (legacy shape) and
 
 ## Status of the sibling ledger
 
-`~/Code/rex-ledger/hooks/ledger.sh` now exists and writes the shape in
+rex-ledger's `hooks/ledger.sh` now exists and writes the shape in
 "Hook shape" below. The fixtures in `fixtures/hook-ledger/` are lines produced by
 that script (run in an interactive bash with `REX_LEDGER_DIR` pointing at a cache
 directory), not hand-written.
@@ -15,7 +15,7 @@ directory), not hand-written.
 Still **not** aligned, honestly:
 
 - The hook header says the format "is described in docs/DESIGN.md". At the time of
-  writing `~/Code/rex-ledger/docs/` is empty and `~/.cache/rex-ledger-spike/findings.md`
+  writing rex-ledger's `docs/` was empty and its findings file
   does not exist. The schema below is derived from the hook source and its output,
   not from a design doc. **Re-check against rex-ledger's final DESIGN.md before
   calling it aligned.**
@@ -79,7 +79,7 @@ concern, tracked in the roadmap).
 ### Legacy shape (no `v`)
 
 The original rex-blocks v1: `ts` in float seconds, `end`, `rex_block`, `rex_session`,
-optional `snippet`. Kept for older spike data and as a convenient fixture format.
+optional `snippet`. Kept for older data and as a convenient fixture format.
 
 ## Reader rules
 

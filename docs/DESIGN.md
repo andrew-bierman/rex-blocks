@@ -28,11 +28,11 @@ rex CLI <--(rex.rs: capture, focus, block call)------ main.rs -------+--> clip.r
 - `rex.rs`: shells out to the `rex` CLI (no hand-rolled socket protocol).
 - `slice.rs`, `clip.rs`, `bookmarks.rs`, `ui.rs`: one job each.
 
-## Spike findings (Rex 0.1.0-preview.22, API revision 19)
+## Findings (Rex 0.1.0-preview.22, API revision 19)
 
-1. **Ledger fields.** Originally `findings.md` and `~/Code/rex-ledger/docs/DESIGN.md`
-   did not exist and the schema was defined here from raw spike samples. That claim
-   is stale: `~/Code/rex-ledger/hooks/ledger.sh` now writes `v:1` lines with ms
+1. **Ledger fields.** Originally `findings.md` and rex-ledger's `docs/DESIGN.md`
+   did not exist and the schema was defined here from raw samples. That claim
+   is stale: rex-ledger's `hooks/ledger.sh` now writes `v:1` lines with ms
    timestamps, `dur_ms`, `block`/`session` and daily files under `commands/`, and the
    adapter reads that shape (and the legacy one). `rex-ledger/docs/DESIGN.md` and
    `findings.md` are still absent, so alignment is to the hook, not to a design doc.
@@ -60,14 +60,14 @@ rex CLI <--(rex.rs: capture, focus, block call)------ main.rs -------+--> clip.r
    `rex send` / block method `write` type into the origin; `process` tells whether
    the shell is idle.
 
-What was **denied** by the spike, and how the design copes: capture cannot isolate a
+What testing **ruled out**, and how the design copes: capture cannot isolate a
 command (so snippet-first); the sidecar cannot know its origin from env (argv);
 the ledger has no snippet or actor (optional fields, honest empty states);
 scrollback is not available for TUIs/alternate screen (labelled unavailable).
 
 ## Decisions
 
-- **Rust + ratatui + crossterm**, matching `~/Code/rex-rune/tui`. No concrete reason
+- **Rust + ratatui + crossterm**, matching rex-rune/tui. No concrete reason
   for Go.
 - **One origin pane per sidecar.** Matches "navigable view over a pane's ledger data";
   no cross-pane view until asked for.
@@ -104,12 +104,12 @@ Preferred maintained crates over hand-rolled code (versions checked on crates.io
 Hand-rolled parts, justified: the tail reader (`Tailer`: offset, partial-line
 buffer, inode/truncation reset; needs exact semantics and is unit-tested), the prompt
 slicer (no library can know this user's prompt), the `rex` CLI wrapper (the control
-API has no Rust SDK in the docs; shelling out matches how rex-rune/tui and the spike
+API has no Rust SDK in the docs; shelling out matches how rex-rune/tui and the smoke test
 worked).
 
-Rex-side prior art: `~/Code/rex-rune/tui` (MIT, "Copyright (c) 2026 shuv") was read
+Rex-side prior art: rex-rune/tui (MIT, "Copyright (c) 2026 shuv") was read
 for conventions (crate set, OSC 52 form, edition 2024, mise task layout). Nothing was
-copied. `~/Code/rex-rune-community` is a rex-tui fork, not a Lua plugin collection; no
+copied. rex-rune-community is a rex-tui fork, not a Lua plugin collection; no
 other Rex Lua plugin conventions were found, so the Lua layout follows the Rex docs:
 a module under `lua/`, loaded with `require` ([Configuration File](https://www.superlogical.com/rex/docs/customize/config.md)).
 Warp's blocks were the product reference only.
@@ -122,7 +122,7 @@ Warp's blocks were the product reference only.
   mode (returning the module raised "cannot encode Lua function as JSON").
 - `rex.args` is only set in scripts; `init.lua` uses it to auto-register for tests.
 
-## Roadmap (not built)
+## Not built
 
 1. Reconcile with rex-ledger's final `docs/DESIGN.md` once it exists (snippet, actor,
    `trunc` entries should not be re-runnable).
