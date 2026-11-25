@@ -30,3 +30,7 @@ run = "cargo install --path . --locked --root ~/.local"
 [tasks.lua-check]
 description = "Validate the Lua entrypoint with the Rex config checker"
 run = "REX_BLOCKS_DIR=$PWD rex config check tests/config.lua"
+
+[tasks.lua-test]
+description = "Run the Lua unit script against the real binary (needs rex on PATH)"
+run = "mkdir -p $TMPDIR && cargo build --locked && REX_BLOCKS_DIR=$PWD rex do tests/lua_unit.lua"

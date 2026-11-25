@@ -113,7 +113,7 @@ Tested:
 
 - Unit tests (`mise run test`), including a 50k-entry load, day rollover and fixtures of real hook output.
 - `scripts/smoke.sh` against a live Rex server, in a throwaway session labelled `polish-rex-blocks`. It covers open via the Lua action, list, live tail, live capture, filters, stars, re-run, re-run with half-typed input, busy refusal, jump and quit.
-- `rex config check`, and `rex do tests/lua_unit.lua`, which runs the real binary over the fixtures.
+- `rex config check`, and `mise run lua-test` (`rex do tests/lua_unit.lua`), which runs the real binary over the fixtures.
 
 Untested:
 
