@@ -8,7 +8,7 @@ Rex draws its own panes and plugins cannot draw into them. To browse a pane's co
 
 ## Install
 
-Prerequisites: Rex 0.1.0-preview.22 or later (API revision 19), [mise](https://mise.jdx.dev), `git`, and a Linux host. Rust is installed by mise (version pinned in `mise.toml`). You also need rex-ledger recording commands, since that is where the blocks come from.
+Prerequisites: Rex 0.1.0-preview.22 or later (API revision 19), [mise](https://mise.jdx.dev), `git`, and a Linux host. Rust is installed by mise (version pinned in `mise.toml`). `~/.local/bin` must be on your `PATH`, because `mise run install` puts the binary there. You also need [rex-ledger](https://github.com/andrew-bierman/rex-ledger) installed and recording commands, since that is where the blocks come from.
 
 ```sh
 git clone https://github.com/andrew-bierman/rex-blocks ~/.config/rex/plugins/rex-blocks
@@ -28,20 +28,30 @@ require("rex_blocks").setup{
 }
 ```
 
-Check it loads:
+Reload the config and check that the actions exist:
 
 ```sh
-rex config check
+rex config check     # checks your real init.lua, so run it after pasting the snippet
+rex config reload    # makes the running server read it again
+rex actions | grep blocks
 ```
+
+`rex actions` should list `blocks_open` and `blocks_pick`. Until the config is reloaded (or the server restarted), `rex do blocks_open` fails with `no action named "blocks_open"`.
 
 ## Quick start
 
-1. Open the palette and run "Blocks: Open for This Pane" (or press the key you bound). A split opens with that pane's blocks.
-2. `j`/`k` to move, `Enter` to expand a block, `y` to copy its output, `r` to re-run it in the origin pane, `q` to quit.
+In a Rex pane:
 
-To try the list without opening a split, run it over the sample ledger in this repo (columns: exit, duration, actor, cwd, command):
+1. Run a few commands in the pane, with rex-ledger recording. Check that it is: `ls ~/.local/share/rex-ledger/commands/` should list a file for today.
+2. Open the palette and run "Blocks: Open for This Pane" (or press the key you bound). A split opens with that pane's blocks.
+3. `j`/`k` to move, `Enter` to expand a block, `y` to copy its output, `r` to re-run it in the origin pane, `q` to quit.
+
+The split is empty until rex-ledger has recorded commands in that pane. With no readable commands it shows `No readable commands for this pane`. If the split shows `rex-blocks: not found`, set `binary` to an absolute path.
+
+To try the list without opening a split, run it over the sample ledger in this repo. Run it from the clone directory, because the ledger path is relative. Columns: exit, duration, actor, cwd, command.
 
 ```sh
+cd ~/.config/rex/plugins/rex-blocks
 rex-blocks --list --origin block:01-origin --session session:01 --ledger fixtures/ledger.jsonl
 ```
 
@@ -55,7 +65,7 @@ rex-blocks --list --origin block:01-origin --session session:01 --ledger fixture
 0	500ms	unknown	/work/proj	echo done
 ```
 
-This is real output from the sample data, not from a live session. The `sleep 100` row has no exit code because it had not finished.
+This is real output from the sample data, not from a live session. The `sleep 100` row has no exit code because it had not finished. The sample file has one bad line on purpose, so the command also prints `rex-blocks: skipped 1 unreadable ledger lines` to stderr. That message is expected.
 
 ## Actions and flags
 
@@ -112,7 +122,7 @@ Details: [docs/DESIGN.md](docs/DESIGN.md), [docs/LEDGER-SCHEMA.md](docs/LEDGER-S
 Tested:
 
 - Unit tests (`mise run test`), including a 50k-entry load, day rollover and fixtures of real hook output.
-- `scripts/smoke.sh` against a live Rex server, in a throwaway session labelled `polish-rex-blocks`. It covers open via the Lua action, list, live tail, live capture, filters, stars, re-run, re-run with half-typed input, busy refusal, jump and quit.
+- `scripts/smoke.sh`, run by hand against a live Rex server on 2026-11-24 (it passed), in a throwaway session labelled `polish-rex-blocks`. It is not part of `mise run test`, and no CI runs it. It covers open via the Lua action, list, live tail, live capture, filters, stars, re-run, re-run with half-typed input, busy refusal, jump and quit.
 - `rex config check`, and `mise run lua-test` (`rex do tests/lua_unit.lua`), which runs the real binary over the fixtures.
 
 Untested:
