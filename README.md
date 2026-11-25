@@ -105,7 +105,7 @@ Stars are stored in `~/.local/share/rex-blocks/bookmarks.json`.
 ## Limitations and UNTESTED
 
 Tested: unit tests (`mise run test`, 58, including a 50k-entry load, day rollover and the hook-shape fixtures), `scripts/smoke.sh` against the live
-server in a throwaway `spike-rex-blocks` session (open via the Lua action, list,
+server in a throwaway `polish-rex-blocks` session (open via the Lua action, list,
 live tail, live capture, filters, stars, re-run, re-run with half-typed input, busy
 refusal, jump, quit),
 `rex config check`, and `rex do tests/lua_unit.lua` (which runs the real binary over the
