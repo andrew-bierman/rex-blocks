@@ -8,14 +8,17 @@ Rex draws its own panes and plugins cannot draw into them. To browse a pane's co
 
 ## Install
 
-Prerequisites: Rex 0.1.0-preview.22 or later (API revision 19), [mise](https://mise.jdx.dev), `git`, and a Linux host. Rust is installed by mise (version pinned in `mise.toml`). `~/.local/bin` must be on your `PATH`, because `mise run install` puts the binary there. You also need [rex-ledger](https://github.com/andrew-bierman/rex-ledger) installed and recording commands, since that is where the blocks come from.
+Use Linux with Rex 0.1.0-preview.22 (API revision 19), Git, and [mise](https://mise.jdx.dev) for the pinned Rust toolchain. Install [rex-ledger](https://github.com/andrew-bierman/rex-ledger) and enable its shell hook to record the commands you want to browse. Add `~/.local/bin` to your `PATH` to run the installed sidecar from a shell.
 
 ```sh
 git clone https://github.com/andrew-bierman/rex-blocks ~/.config/rex/plugins/rex-blocks
 cd ~/.config/rex/plugins/rex-blocks
+mise trust
 mise install
 mise run install    # builds and copies rex-blocks to ~/.local/bin
 ```
+
+Run `rex-blocks --version` to check the installed binary. Run `git rev-parse --short HEAD` in the clone to identify that source build and its Lua plugin.
 
 Add this to `~/.config/rex/init.lua`. The install does not edit it for you.
 
@@ -134,7 +137,7 @@ Untested:
 - Alignment with rex-ledger's final design. Only its hook exists as a reference, and the adapter reads the hook's real output.
 - zsh. The hook was exercised in interactive bash only.
 - Re-run's read-back check relies on the screen showing the typed line. It was tested with one prompt (two lines, right-aligned symbol) in one shell.
-- macOS. Only Linux was used.
+- Live macOS and Windows integration. The Mac arm64 build, unit tests, and Rex config check passed.
 
 Known limits:
 
