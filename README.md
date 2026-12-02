@@ -120,13 +120,25 @@ The sidecar tails the ledger (inotify plus a 1 s polling fallback) and shows the
 
 Details: [docs/DESIGN.md](docs/DESIGN.md), [docs/LEDGER-SCHEMA.md](docs/LEDGER-SCHEMA.md).
 
+## Verify
+
+Standard verification targets via `mise`:
+
+- `mise run test`: Rust unit tests.
+- `mise run check`: `cargo fmt --check`, `cargo clippy`, and `cargo test`.
+- `mise run lua-check`: validate the Lua entrypoint with `rex config check tests/config.lua`.
+- `mise run lua-test`: run `tests/lua_unit.lua` against the built binary (requires `rex` on `PATH`).
+- `mise run smoke`: standard live compatibility verify target. Builds the release `rex-blocks` binary and runs `scripts/smoke.sh`.
+  - Prerequisites: `rex` on `PATH` and a running Rex server.
+  - Isolation guarantees: runs in a throwaway headless session (`polish-rex-blocks`), kills only that session on exit, isolates `XDG_CACHE_HOME`, `XDG_DATA_HOME`, and `TMPDIR` to a per-run directory, and uses a fake `wl-copy` shim so the real clipboard and user sessions/bookmarks are untouched.
+
 ## Limitations and untested
 
 Tested:
 
 - Unit tests (`mise run test`), including a 50k-entry load, day rollover and fixtures of real hook output.
-- `scripts/smoke.sh`, run by hand against a live Rex server on 2026-11-24 (it passed), in a throwaway session labelled `polish-rex-blocks`. It is not part of `mise run test`, and no CI runs it. It covers open via the Lua action, list, live tail, live capture, filters, stars, re-run, re-run with half-typed input, busy refusal, jump and quit.
-- `rex config check`, and `mise run lua-test` (`rex do tests/lua_unit.lua`), which runs the real binary over the fixtures.
+- `mise run smoke` (`scripts/smoke.sh`), which runs against a live Rex server in a throwaway session labelled `polish-rex-blocks`. It is not part of `mise run test`, and no CI runs it. It covers open via the Lua action, list, live tail, live capture, filters, stars, re-run, re-run with half-typed input, busy refusal, jump and quit.
+- `rex config check` (`mise run lua-check`), and `mise run lua-test` (`rex do tests/lua_unit.lua`), which runs the real binary over the fixtures.
 
 Untested:
 
