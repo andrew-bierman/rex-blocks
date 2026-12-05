@@ -174,3 +174,14 @@ Known limits:
 ## License
 
 GPL-3.0-only. See [LICENSE](LICENSE).
+
+
+### Fresh Ledger compatibility check
+
+After building the sidecar, run
+`python3 -I tests/fresh-ledger.py target/debug/rex-blocks /path/to/rex-ledger/hooks/ledger.sh`
+with Bash 5 on PATH. The check sources the supplied Ledger hook in temporary
+interactive Bash processes and verifies that Blocks reads the fresh daily
+JSONL directory, scopes rows to the requested pane, filters failed commands
+and finds a newly appended row. The fixture uses synthetic pane and session
+IDs and sends no commands to Rex.
