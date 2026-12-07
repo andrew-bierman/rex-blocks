@@ -1,0 +1,6 @@
+# Rex Blocks contributor notes
+
+- Use `mise run check` for formatting, locked Clippy, and Rust tests. Use `mise run lua-check`, `mise run lua-test`, and `mise run smoke` with Rex `0.1.0-preview.22` and API revision 19. Verify the test server's PID and endpoint before running a live check.
+- Run `mise exec -- cargo build --locked` before `python3 -I tests/fresh-ledger.py target/debug/rex-blocks /absolute/path/to/rex-ledger/hooks/ledger.sh`. Use Bash 5, record both source revisions, and set `TMPDIR` to an existing directory on SSD. The fixture checks fresh rows with synthetic pane IDs. The smoke test also supplies its own Ledger data.
+- For release proof, use the isolated server, Cargo prefix, and live-hook procedure in [docs/RELEASING.md](docs/RELEASING.md). Pin the installed binary and `REX_BLOCKS_REX` by absolute path so the split uses the verified build and the isolated server.
+- The reader already maps the hook's `trunc: true` to `cmd_truncated`. The TUI refuses to re-run those commands and the picker's JSON input omits them. See `truncated_hook_command_is_flagged` and `rerun_refuses_truncated_commands` before treating the older note in `docs/LEDGER-SCHEMA.md` as a product defect.
