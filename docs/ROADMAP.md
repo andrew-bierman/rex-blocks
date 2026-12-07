@@ -22,9 +22,11 @@ The starting inventory had zero open PRs, issues, or milestones. GitHub reported
 | 1 | Verify busy-pane behavior with the release shell profile | The isolated smoke passed with a clean Bash 5 prompt. With the default login profile and the same pinned Rex CLI, the busy-pane assertion failed. The Rex Blocks maintainer owns `rxbl-gkgd`. Capture the foreground-process response, prove the busy origin receives no staging input, and record the result and supported configuration. |
 | 2 | Publish the roadmap and reconfirm the release revision | The build-basic publisher opens the documentation PR. The authorized maintainer confirms applicable local checks and current GitHub rules, merges the PR, and records the canonical URL in the originating rig bead. After any product changes, rerun the affected proofs at the merged revision. The release owner records the go-live time once both gates clear. |
 
-Rust formatting, locked Clippy, and all 60 Rust tests passed. Both Lua checks passed. The isolated source install produced `rex-blocks 0.1.0` and registered both Blocks actions. The fresh Ledger fixture passed and a dedicated Rex pane produced real rows that the installed sidecar displayed. The full inventory and command logs are linked from the implementation summary in the rig.
+Rust formatting, locked Clippy, and all 60 Rust tests passed. Both Lua checks passed. The isolated source install produced `rex-blocks 0.1.0` and registered both Blocks actions. The fresh Ledger fixture passed and a dedicated Rex pane produced real rows that the installed sidecar displayed.
 
-The dispatch inventory found one confirmed new launch task. The maintainer owns the shortfall against the three-task minimum. The open task to make the smoke reproducible overlaps shipped PR #2.
+For the verification results and command logs, run `gc bd show rxbl-doku --json` from the `rex-blocks` rig. Open `evidence-inventory.md` in the directory given by the workflow's `gc.var.artifact_root` metadata.
+
+The dispatch inventory found one confirmed new launch task. The maintainer owns the shortfall against the three-task minimum. Run `gc bd show rxbl-gkgd` for the default-profile guard task and `gc bd show rxbl-32v` for the open smoke task that overlaps shipped PR #2.
 
 ## Follow-up
 

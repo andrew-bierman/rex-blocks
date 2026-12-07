@@ -71,23 +71,31 @@ export REX_BLOCKS_REX="$proof/bin/rex"
 proof_pid=$!
 ```
 
-Once the test socket exists, verify the server and run the Lua and smoke checks from the source worktree.
+Once the test socket exists, run this block from the source worktree. If any check fails, stop and resolve the failure before proceeding to the live hook check.
 
 ```bash
-rex version
-rex server status --json | jq -e --arg endpoint "$REX_BLOCKS_PROOF_ENDPOINT" \
-  --argjson pid "$proof_pid" 'select(.endpoint == $endpoint and .pid == $pid and .api_revision == 19)'
-rex config check "$proof/config/init.lua"
-rex actions | rg 'blocks_open|blocks_pick'
-mise run lua-check
-mise run lua-test
-mise run smoke
+(
+  set -o pipefail
+  rex version &&
+    rex server status --json | jq -e --arg endpoint "$REX_BLOCKS_PROOF_ENDPOINT" \
+      --argjson pid "$proof_pid" 'select(.endpoint == $endpoint and .pid == $pid and .api_revision == 19)' &&
+    rex config check "$proof/config/init.lua" &&
+    rex actions --json | jq -e '
+      [.. | objects | .name? | select(. == "blocks_open" or . == "blocks_pick")]
+      | sort == ["blocks_open", "blocks_pick"]
+    ' &&
+    mise run lua-check &&
+    mise run lua-test &&
+    mise run smoke
+)
 ```
 
-The wrapper gives the smoke session a clean Bash 5 prompt. The stock login
-profile reached a different busy-pane refusal in verification. See the
-[launch gate](ROADMAP.md#launch-gates) for its disposition. The smoke uses
-synthetic rows. To verify the live hook, open a fresh Bash 5 pane on the test server. Source the pinned hook with `REX_LEDGER_DIR` set to the isolated Ledger directory. Run `echo rex-blocks-fresh-pane` and `false`, then check the daily JSONL for the pane's `block` and `session` and exit codes 0 and 1. Confirm the installed sidecar shows both records with `--list --origin BLOCK --session SESSION --ledger "$proof/ledger"`. Run `rex do blocks_open -s SESSION -b BLOCK` and confirm the split shows the recorded commands. End the dedicated test session and stop the recorded test server PID.
+The wrapper gives the smoke session a clean Bash 5 prompt. With the default
+login profile, the busy-pane assertion failed. The
+[launch gate](ROADMAP.md#launch-gates) tracks verification of whether the
+busy pane received staging input.
+
+The smoke uses synthetic rows. To verify the live hook, open a fresh Bash 5 pane on the test server. Source the pinned hook with `REX_LEDGER_DIR` set to the isolated Ledger directory. Run `echo rex-blocks-fresh-pane` and `false`, then check the daily JSONL for the pane's `block` and `session` and exit codes 0 and 1. Confirm the installed sidecar shows both records with `--list --origin BLOCK --session SESSION --ledger "$proof/ledger"`. Run `rex do blocks_open -s SESSION -b BLOCK` and confirm the split shows the recorded commands. End the dedicated test session and stop the recorded test server PID.
 
 ## Install or recover
 
