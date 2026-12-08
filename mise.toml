@@ -35,6 +35,10 @@ run = "REX_BLOCKS_DIR=$PWD rex config check tests/config.lua"
 description = "Run the Lua unit script against the real binary (needs rex on PATH)"
 run = "mkdir -p $TMPDIR && cargo build --locked && REX_BLOCKS_DIR=$PWD rex do tests/lua_unit.lua"
 
+[tasks.install-test]
+description = "Test install.sh in a throwaway config dir (NO_BUILD=1, never compiles)"
+run = "bash tests/install.sh"
+
 [tasks.smoke]
 description = "Run isolated live smoke test against the installed rex CLI and running Rex server"
 depends = ["build"]

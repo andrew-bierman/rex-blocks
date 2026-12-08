@@ -10,6 +10,17 @@ Rex draws its own panes and plugins cannot draw into them. To browse a pane's co
 
 Use Linux with Rex 0.1.0-preview.22 (API revision 19), Git, and [mise](https://mise.jdx.dev) for the pinned Rust toolchain. Install [rex-ledger](https://github.com/andrew-bierman/rex-ledger) and enable its shell hook to record the commands you want to browse. Add `~/.local/bin` to your `PATH` to run the installed sidecar from a shell.
 
+One command clones the latest release into `~/.config/rex/plugins/rex-blocks`, builds and installs the sidecar with mise (skipped, with the commands printed, when mise is missing), warns if rex-ledger or `~/.local/bin` on `PATH` is missing, and prints the `init.lua` snippet. It does not edit `init.lua`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/andrew-bierman/rex-blocks/main/install.sh | bash
+```
+
+The repository is private, so this one-liner has not been verified end to end; from a clone, run `bash install.sh`. Re-running updates the plugin. Pin a version with `REF=v0.1.0 bash install.sh`, skip the Rust build with `NO_BUILD=1`, and use another Rex config directory with `REX_CONFIG_DIR=...`.
+
+<details>
+<summary>Manual install</summary>
+
 ```sh
 git clone https://github.com/andrew-bierman/rex-blocks ~/.config/rex/plugins/rex-blocks
 cd ~/.config/rex/plugins/rex-blocks
@@ -17,6 +28,8 @@ mise trust
 mise install
 mise run install    # builds and copies rex-blocks to ~/.local/bin
 ```
+
+</details>
 
 Run `rex-blocks --version` to check the installed binary. Run `git rev-parse --short HEAD` in the clone to identify that source build and its Lua plugin.
 
@@ -128,6 +141,7 @@ Standard verification targets via `mise`:
 - `mise run check`: `cargo fmt --check`, `cargo clippy`, and `cargo test`.
 - `mise run lua-check`: validate the Lua entrypoint with `rex config check tests/config.lua`.
 - `mise run lua-test`: run `tests/lua_unit.lua` against the built binary (requires `rex` on `PATH`).
+- `mise run install-test`: run `install.sh` into a throwaway config dir with `NO_BUILD=1` (no Rust build) and check it is idempotent and leaves `init.lua` alone.
 - `mise run smoke`: standard live compatibility verify target. Builds the release `rex-blocks` binary and runs `scripts/smoke.sh`.
   - Prerequisites: `rex` on `PATH` and a running Rex server.
   - Isolation guarantees: runs in a throwaway headless session (`polish-rex-blocks`), kills only that session on exit, isolates `XDG_CACHE_HOME`, `XDG_DATA_HOME`, and `TMPDIR` to a per-run directory, and uses a fake `wl-copy` shim so the real clipboard and user sessions/bookmarks are untouched.
