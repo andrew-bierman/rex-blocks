@@ -57,4 +57,14 @@ local resolved = M.resolve_binary("rex-blocks", {
 eq(resolved, "/u/home/.local/bin/rex-blocks", "resolve bare binary under minimal PATH")
 eq(M.resolve_binary("~/.local/bin/rex-blocks", { home = "/u/home" }), "/u/home/.local/bin/rex-blocks", "expand tilde binary")
 eq(M.resolve_binary("/opt/bin/rex-blocks", { home = "/u/home" }), "/opt/bin/rex-blocks", "keep absolute binary")
+
+-- Edge cases: nil limit, empty ledger string, spaces & quotes in ledger path.
+eq(#M.pick_items(lines, nil), 7, "nil limit keeps all items")
+local empty_ledger_argv = M.argv({ binary = "b", ledger = "" }, "S", "B")
+eq(table.concat(empty_ledger_argv, " "), "b --session S --origin B", "empty ledger omitted from argv")
+local empty_list_argv = M.list_argv({ binary = "b", pick_limit = 5 }, "S", "B", { ledger = "" })
+eq(table.concat(empty_list_argv, " "), "b --list --json --session S --origin B --limit 5", "empty ledger omitted from list_argv")
+local weird_ledger = "/tmp/my 'dir' & \"quotes\"/ledger.jsonl"
+local weird_argv = M.argv({ binary = "b", ledger = weird_ledger }, "S", "B")
+eq(weird_argv[7], weird_ledger, "spaces and quotes preserved as single argv element")
 return "ok"

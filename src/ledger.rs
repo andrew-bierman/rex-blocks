@@ -474,6 +474,7 @@ impl Ledger {
         if self.is_single_file() {
             self.root
                 .parent()
+                .filter(|p| !p.as_os_str().is_empty())
                 .map(PathBuf::from)
                 .unwrap_or_else(|| ".".into())
         } else {
@@ -1100,5 +1101,29 @@ mod tests {
             default_path_with(None, None, Some(OsStr::new("/home/u"))),
             PathBuf::from("/home/u/.local/share/rex-ledger")
         );
+    }
+
+    #[test]
+    fn watch_root_for_bare_filename_uses_dot_not_empty() {
+        let l = Ledger::new("ledger.jsonl");
+        assert_eq!(l.watch_root(), PathBuf::from("."));
+    }
+
+    #[test]
+    fn empty_and_corrupted_ledger_files_in_spaced_quoted_dir_do_not_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let weird = dir.path().join("dir with 'spaces' & \"quotes\"/commands");
+        fs::create_dir_all(&weird).unwrap();
+        fs::write(weird.join("2026-12-09.jsonl"), "").unwrap();
+        fs::write(
+            weird.join("2026-12-10.jsonl"),
+            b"not json\n\xff\xfe\xfd\n{\"v\":99,\"ts\":1,\"cmd\":\"x\",\"rex_block\":\"b\"}\n{\"ts\":2,\"cmd\":\"echo 'ok'\",\"rex_block\":\"b\"}\n",
+        )
+        .unwrap();
+        let mut l = Ledger::new(weird.parent().unwrap());
+        let entries = l.poll().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].cmd, "echo 'ok'");
+        assert!(l.stats().total() >= 2);
     }
 }
