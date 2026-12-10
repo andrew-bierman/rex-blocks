@@ -223,11 +223,34 @@ impl Stats {
 }
 
 /// Ledger location: `$REX_LEDGER_DIR` (as the hook reads it), else
-/// `$XDG_DATA_HOME/rex-ledger`. A directory; day files are in `commands/`.
+/// `${XDG_DATA_HOME:-$HOME/.local/share}/rex-ledger` on Unix (matching
+/// `rex-ledger`'s own XDG default on both Linux and macOS). A directory; day
+/// files are in `commands/`.
 pub fn default_path() -> PathBuf {
-    if let Some(d) = std::env::var_os("REX_LEDGER_DIR").filter(|d| !d.is_empty()) {
+    default_path_with(
+        std::env::var_os("REX_LEDGER_DIR").as_deref(),
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+fn default_path_with(
+    rex_ledger_dir: Option<&std::ffi::OsStr>,
+    xdg_data_home: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> PathBuf {
+    if let Some(d) = rex_ledger_dir.filter(|d| !d.is_empty()) {
         return PathBuf::from(d);
     }
+    if let Some(d) = xdg_data_home.filter(|d| !d.is_empty()) {
+        return PathBuf::from(d).join("rex-ledger");
+    }
+    #[cfg(unix)]
+    if let Some(h) = home.filter(|h| !h.is_empty()) {
+        return PathBuf::from(h).join(".local/share/rex-ledger");
+    }
+    #[cfg(not(unix))]
+    let _ = home;
     directories::BaseDirs::new()
         .map(|d| d.data_dir().join("rex-ledger"))
         .unwrap_or_else(|| PathBuf::from("rex-ledger"))
@@ -1055,5 +1078,27 @@ mod tests {
         let t0 = std::time::Instant::now();
         assert_eq!(Tailer::new(&p).poll().unwrap().len(), 50_000);
         assert!(t0.elapsed().as_secs() < 10, "took {:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn default_path_prefers_env_then_xdg_then_local_share() {
+        use std::ffi::OsStr;
+        assert_eq!(
+            default_path_with(
+                Some(OsStr::new("/custom/ledger")),
+                Some(OsStr::new("/xdg")),
+                Some(OsStr::new("/home/u")),
+            ),
+            PathBuf::from("/custom/ledger")
+        );
+        assert_eq!(
+            default_path_with(None, Some(OsStr::new("/xdg")), Some(OsStr::new("/home/u"))),
+            PathBuf::from("/xdg/rex-ledger")
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            default_path_with(None, None, Some(OsStr::new("/home/u"))),
+            PathBuf::from("/home/u/.local/share/rex-ledger")
+        );
     }
 }

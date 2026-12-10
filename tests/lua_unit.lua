@@ -47,4 +47,14 @@ eq(table.concat(M.type_argv({ binary = "b" }, "S", "B", "ls -l"), "|"), "b|--typ
 
 local argv = M.argv({ binary = "/b/rex-blocks", ledger = "/l.jsonl", capture_format = "vt", wl_copy = true }, "S", "B")
 eq(table.concat(argv, " "), "/b/rex-blocks --session S --origin B --ledger /l.jsonl --capture-format vt --wl-copy", "argv")
+
+-- Minimal-PATH binary resolution: bare name falls back to $HOME/.local/bin/<bin>.
+local resolved = M.resolve_binary("rex-blocks", {
+  home = "/u/home",
+  path = "/usr/bin:/bin",
+  exists = function(p) return p == "/u/home/.local/bin/rex-blocks" end,
+})
+eq(resolved, "/u/home/.local/bin/rex-blocks", "resolve bare binary under minimal PATH")
+eq(M.resolve_binary("~/.local/bin/rex-blocks", { home = "/u/home" }), "/u/home/.local/bin/rex-blocks", "expand tilde binary")
+eq(M.resolve_binary("/opt/bin/rex-blocks", { home = "/u/home" }), "/opt/bin/rex-blocks", "keep absolute binary")
 return "ok"
