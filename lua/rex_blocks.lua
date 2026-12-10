@@ -87,7 +87,7 @@ end
 -- Argv for the sidecar. Pure, unit-tested via `rex do -e`.
 function M.argv(opts, session, origin)
   local argv = { opts.binary, "--session", session, "--origin", origin }
-  if opts.ledger then
+  if opts.ledger and opts.ledger ~= "" then
     argv[#argv + 1] = "--ledger"
     argv[#argv + 1] = expand_home(opts.ledger)
   end
@@ -107,7 +107,7 @@ end
 function M.pick_items(lines, limit)
   local items, cmds = {}, {}
   for i = #lines, 1, -1 do
-    if #items >= limit then break end
+    if limit and #items >= limit then break end
     -- [scripts] rex.json.decode reads JSON; pcall because a stray line must not abort the picker.
     local ok, e = pcall(rex.json.decode, lines[i])
     if ok and type(e) == "table" and type(e.cmd) == "string" then
@@ -133,7 +133,7 @@ function M.list_argv(opts, session, origin, args)
   local argv = { opts.binary, "--list", "--json", "--session", session, "--origin", origin,
     "--limit", tostring(opts.pick_limit) }
   local ledger = expand_home(args.ledger or opts.ledger)
-  if ledger then argv[#argv + 1] = "--ledger"; argv[#argv + 1] = ledger end
+  if ledger and ledger ~= "" then argv[#argv + 1] = "--ledger"; argv[#argv + 1] = ledger end
   if args.failed then argv[#argv + 1] = "--failed" end
   if args.agent then argv[#argv + 1] = "--agent" end
   return argv
@@ -171,6 +171,11 @@ function M.setup(user)
       local o = merge(opts, {})
       o.binary = M.resolve_binary(args.binary or opts.binary)
       o.ledger = args.ledger or opts.ledger
+      local probe, perr = rex.exec({ o.binary, "--version" }, { timeout = 3 })
+      if probe == nil or not probe.ok then
+        error("blocks_open: binary not usable at " .. tostring(o.binary) .. ": " ..
+          tostring(perr or (probe and probe.stderr)), 0)
+      end
       -- [scripts] rex.session.new_split{...} with a rex.layout.block command; [lua-ref] same.
       local split, err = rex.session.new_split{
         anchor_id = origin,

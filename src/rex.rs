@@ -166,6 +166,9 @@ impl Rex {
     /// when it is exactly the empty prompt plus the command. Anything else
     /// (vi mode, wrapped line, right-side prompt) clears the line and refuses.
     pub fn rerun(&self, block: &str, cmd: &str) -> Result<()> {
+        if cmd.trim().is_empty() {
+            bail!("not re-running: command is empty");
+        }
         self.stage(block, cmd)?;
         self.write(block, "\r")
     }
@@ -174,6 +177,9 @@ impl Rex {
     /// clear and read-back as `rerun`. Used by the picker so it never types into
     /// a running program or appends to half-typed text.
     pub fn type_command(&self, block: &str, cmd: &str) -> Result<()> {
+        if cmd.trim().is_empty() {
+            bail!("not typing: command is empty");
+        }
         if let PaneState::Busy(why) = self.pane_state(block)? {
             bail!("not typing: {why}");
         }
@@ -227,10 +233,12 @@ const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// `typed` is `blank` (the empty prompt line) followed by exactly `cmd`.
 pub fn typed_matches(blank: &str, typed: &str, cmd: &str) -> bool {
-    typed
-        .trim_end()
-        .strip_suffix(cmd)
-        .is_some_and(|prefix| prefix.trim_end() == blank.trim_end())
+    let cmd = cmd.trim_end();
+    !cmd.is_empty()
+        && typed
+            .trim_end()
+            .strip_suffix(cmd)
+            .is_some_and(|prefix| prefix.trim_end() == blank.trim_end())
 }
 
 pub fn pane_state_from(v: &Value) -> PaneState {
@@ -348,5 +356,20 @@ mod tests {
             Some(dir.path().as_os_str()),
         );
         assert_eq!(resolved, bundled.to_string_lossy());
+    }
+
+    #[test]
+    fn typed_matches_handles_trailing_whitespace_and_rejects_empty() {
+        assert!(typed_matches("~/a $", "~/a $ echo hi", "echo hi "));
+        assert!(!typed_matches("~/a $", "~/a $", ""));
+        assert!(!typed_matches("~/a $", "~/a $", "   "));
+    }
+
+    #[test]
+    fn empty_command_rejected_before_running_rex() {
+        let r = Rex::new("/nonexistent/rex".into(), "session:1".into());
+        assert!(r.type_command("block:1", "").is_err());
+        assert!(r.type_command("block:1", "   \t ").is_err());
+        assert!(r.rerun("block:1", "  ").is_err());
     }
 }

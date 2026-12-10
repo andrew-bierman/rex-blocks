@@ -174,7 +174,7 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
                 [
                     str(local_bin / "rex-blocks"),
                     "--type-command",
-                    "echo e2e-typed",
+                    "echo e2e-typed 'quoted arg'",
                     "--session",
                     sid,
                     "--origin",
@@ -187,8 +187,56 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
             )
             assert tr.returncode == 0, f"--type-command failed: stdout={tr.stdout!r} stderr={tr.stderr!r}"
             origin_cap = rex_cmd("capture", "-s", sid, "-b", bid, "--trim").stdout
-            assert "echo e2e-typed" in origin_cap, f"origin pane missing typed command:\n{origin_cap}"
-            print("PASS 4/4: rex-blocks --type-command (minimal PATH) -> resolved rex & typed command")
+            assert "echo e2e-typed 'quoted arg'" in origin_cap, f"origin pane missing typed command:\n{origin_cap}"
+            print("PASS 4/8: rex-blocks --type-command (minimal PATH) -> resolved rex & typed quoted command")
+
+            # 5. blocks_open with nonexistent binary fails cleanly instead of returning ok with a dead split.
+            bad_open = rex_cmd(
+                "do", "blocks_open", "-s", sid, "-b", bid, "--json",
+                "binary=/nonexistent/rex-blocks-missing",
+                check=False,
+            )
+            assert bad_open.returncode != 0, f"blocks_open should fail on missing binary: {bad_open.stdout}"
+            print("PASS 5/8: blocks_open (missing binary) -> failed cleanly before new_split")
+
+            # 6. Adversarial ledger: non-git dir with spaces & quotes, empty + corrupted lines, --list/--failed/--agent/--limit.
+            weird_dir = root / "non git 'dir' with \"quotes\""
+            weird_cmds = weird_dir / "commands"
+            weird_cmds.mkdir(parents=True)
+            (weird_cmds / "2026-12-09.jsonl").write_text("")
+            (weird_cmds / "2026-12-10.jsonl").write_text(
+                "\n".join([
+                    "corrupt-not-json",
+                    '{"v":99,"ts":1,"cmd":"future","block":"' + bid + '","session":"' + sid + '"}',
+                    json.dumps({"v": 1, "kind": "command", "id": "w.1", "ts": 1796874001000, "dur_ms": 5, "exit": 1, "cmd": "false 'a'", "cwd": str(weird_dir), "session": sid, "block": bid, "actor": "agent"}),
+                    json.dumps({"v": 1, "kind": "command", "id": "w.2", "ts": 1796874002000, "dur_ms": 5, "exit": 0, "cmd": "echo 'b'", "cwd": str(weird_dir), "session": sid, "block": bid, "actor": "human"}),
+                ]) + "\n"
+            )
+            tsv = subprocess.run(
+                [str(local_bin / "rex-blocks"), "--list", "--session", sid, "--origin", bid, "--ledger", str(weird_dir)],
+                env=type_env, text=True, capture_output=True, timeout=10, check=True,
+            )
+            assert "false 'a'" in tsv.stdout and "echo 'b'" in tsv.stdout, f"unexpected --list output: {tsv.stdout!r}"
+            assert "skipped 2 unreadable ledger lines" in tsv.stderr, f"expected skip count in stderr: {tsv.stderr!r}"
+
+            # 7. blocks_pick with --ledger pointing to spaced/quoted dir + failed/agent filters.
+            pick_weird = json.loads(
+                rex_cmd("do", "blocks_pick", "-s", sid, "-b", bid, "--json", f"ledger={weird_dir}", "failed=true", "agent=true").stdout
+            )
+            assert pick_weird.get("cancelled") is True and pick_weird.get("reason") == "no_client", f"unexpected pick_weird: {pick_weird}"
+            print("PASS 6/8 & 7/8: --list + blocks_pick (spaced/quoted non-git ledger, corrupt lines, filters)")
+
+            # 8. --type-command rejects control characters and empty commands.
+            bad_ctrl = subprocess.run(
+                [str(local_bin / "rex-blocks"), "--type-command", "echo\x1bhi", "--session", sid, "--origin", bid],
+                env=type_env, text=True, capture_output=True, timeout=10,
+            )
+            bad_empty = subprocess.run(
+                [str(local_bin / "rex-blocks"), "--type-command", "   ", "--session", sid, "--origin", bid],
+                env=type_env, text=True, capture_output=True, timeout=10,
+            )
+            assert bad_ctrl.returncode != 0 and bad_empty.returncode != 0
+            print("PASS 8/8: --type-command rejects control chars & empty commands")
 
             rex_cmd("kill", sid)
         finally:

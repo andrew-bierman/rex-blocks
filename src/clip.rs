@@ -47,16 +47,23 @@ pub fn copy(text: &str, out: &mut impl Write, use_wl_copy: bool) -> Result<Strin
 }
 
 fn wl_copy(text: &str) -> Result<()> {
-    let mut child = Command::new("wl-copy")
+    wl_copy_with("wl-copy", text)
+}
+
+fn wl_copy_with(bin: &str, text: &str) -> Result<()> {
+    let mut child = Command::new(bin)
         .stdin(Stdio::piped())
         .spawn()
-        .context("run wl-copy")?;
+        .with_context(|| format!("run {bin}"))?;
     child
         .stdin
         .take()
         .context("wl-copy stdin")?
         .write_all(text.as_bytes())?;
-    child.wait()?;
+    let status = child.wait()?;
+    if !status.success() {
+        bail!("{bin} exited with {status}");
+    }
     Ok(())
 }
 
@@ -81,5 +88,12 @@ mod tests {
         let mut sink = Vec::new();
         assert!(copy(&"x".repeat(MAX_BYTES + 1), &mut sink, false).is_err());
         assert!(sink.is_empty());
+    }
+
+    #[test]
+    fn missing_or_failing_wl_copy_returns_error() {
+        assert!(wl_copy_with("definitely-missing-wl-copy-bin", "hi").is_err());
+        #[cfg(unix)]
+        assert!(wl_copy_with("/usr/bin/false", "hi").is_err());
     }
 }
