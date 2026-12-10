@@ -5,6 +5,8 @@
 //! (`rex capture`, `rex focus`, `rex block call`), block methods
 //! https://www.superlogical.com/rex/docs/reference/lua (terminal methods table).
 
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
@@ -13,6 +15,61 @@ use serde_json::{Value, json};
 pub struct Rex {
     bin: String,
     session: String,
+}
+
+/// Resolve a bare executable name (e.g. `rex`) under minimal launchd/systemd
+/// `PATH=/usr/bin:/bin`. Checks `REX_BIN_DIR`, then `PATH`, then standard user
+/// and Homebrew/system install directories.
+pub fn resolve_rex_bin(bin: &str) -> String {
+    resolve_rex_bin_with(
+        bin,
+        std::env::var_os("REX_BIN_DIR").as_deref(),
+        std::env::var_os("PATH").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+    )
+}
+
+fn resolve_rex_bin_with(
+    bin: &str,
+    rex_bin_dir: Option<&OsStr>,
+    path_env: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> String {
+    if bin.is_empty() || bin.contains('/') || bin.contains(std::path::MAIN_SEPARATOR) {
+        return bin.to_owned();
+    }
+    if let Some(dir) = rex_bin_dir.filter(|d| !d.is_empty()) {
+        let candidate = Path::new(dir).join(bin);
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    if let Some(paths) = path_env {
+        for dir in std::env::split_paths(paths) {
+            let candidate = dir.join(bin);
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    let mut fallbacks: Vec<PathBuf> = Vec::new();
+    if let Some(h) = home.filter(|h| !h.is_empty()) {
+        let h = Path::new(h);
+        fallbacks.push(h.join(".local/bin").join(bin));
+        #[cfg(target_os = "macos")]
+        fallbacks.push(
+            h.join("Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS")
+                .join(bin),
+        );
+    }
+    fallbacks.push(Path::new("/opt/homebrew/bin").join(bin));
+    fallbacks.push(Path::new("/usr/local/bin").join(bin));
+    for candidate in fallbacks {
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    bin.to_owned()
 }
 
 /// What the origin pane is doing right now.
@@ -26,6 +83,7 @@ pub enum PaneState {
 
 impl Rex {
     pub fn new(bin: String, session: String) -> Self {
+        let bin = resolve_rex_bin(&bin);
         Rex { bin, session }
     }
 
@@ -242,5 +300,53 @@ mod tests {
             pane_state_from(&json!({"child":null})),
             PaneState::Busy(_)
         ));
+    }
+
+    #[test]
+    fn resolves_bare_rex_under_minimal_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let local_bin = dir.path().join(".local/bin");
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let fake_rex = local_bin.join("rex");
+        std::fs::write(&fake_rex, "#!/bin/sh\n").unwrap();
+
+        let resolved = resolve_rex_bin_with(
+            "rex",
+            None,
+            Some(OsStr::new("/usr/bin:/bin")),
+            Some(dir.path().as_os_str()),
+        );
+        assert_eq!(resolved, fake_rex.to_string_lossy());
+
+        // Explicit paths are preserved untouched.
+        assert_eq!(
+            resolve_rex_bin_with(
+                "/custom/bin/rex",
+                None,
+                Some(OsStr::new("/usr/bin:/bin")),
+                Some(dir.path().as_os_str()),
+            ),
+            "/custom/bin/rex"
+        );
+    }
+
+    #[test]
+    fn prefers_rex_bin_dir_when_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let rex_bin_dir = dir.path().join("bundle");
+        let local_bin = dir.path().join(".local/bin");
+        std::fs::create_dir_all(&rex_bin_dir).unwrap();
+        std::fs::create_dir_all(&local_bin).unwrap();
+        let bundled = rex_bin_dir.join("rex");
+        std::fs::write(&bundled, "#!/bin/sh\n").unwrap();
+        std::fs::write(local_bin.join("rex"), "#!/bin/sh\n").unwrap();
+
+        let resolved = resolve_rex_bin_with(
+            "rex",
+            Some(rex_bin_dir.as_os_str()),
+            Some(OsStr::new("/usr/bin:/bin")),
+            Some(dir.path().as_os_str()),
+        );
+        assert_eq!(resolved, bundled.to_string_lossy());
     }
 }

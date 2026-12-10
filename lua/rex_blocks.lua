@@ -37,11 +37,51 @@ local function merge(base, over)
   return out
 end
 
-local function expand_home(path)
+local function expand_home(path, home)
   if path == nil then return nil end
-  local home = os.getenv("HOME")
+  home = home or os.getenv("HOME")
   if home and path:sub(1, 2) == "~/" then return home .. path:sub(2) end
   return path
+end
+
+local function default_exists(path)
+  local f = io.open(path, "rb")
+  if f then
+    f:close()
+    return true
+  end
+  return false
+end
+
+-- Resolve a bare binary name (e.g. "rex-blocks") under minimal launchd/systemd
+-- PATH (/usr/bin:/bin). Checks PATH first, then standard user/package bin dirs.
+function M.resolve_binary(bin, env)
+  if type(bin) ~= "string" or bin == "" then return bin end
+  env = env or {}
+  local home = env.home
+  if home == nil then home = os.getenv("HOME") end
+  local expanded = expand_home(bin, home)
+  if expanded:find("/", 1, true) then return expanded end
+
+  local exists = env.exists or default_exists
+  local path_env = env.path
+  if path_env == nil then path_env = os.getenv("PATH") or "" end
+  for dir in path_env:gmatch("[^:]+") do
+    local candidate = dir .. "/" .. expanded
+    if exists(candidate) then return candidate end
+  end
+
+  local fallbacks = {}
+  if home and home ~= "" then
+    fallbacks[#fallbacks + 1] = home .. "/.local/bin/" .. expanded
+    fallbacks[#fallbacks + 1] = home .. "/.cargo/bin/" .. expanded
+  end
+  fallbacks[#fallbacks + 1] = "/opt/homebrew/bin/" .. expanded
+  fallbacks[#fallbacks + 1] = "/usr/local/bin/" .. expanded
+  for _, candidate in ipairs(fallbacks) do
+    if exists(candidate) then return candidate end
+  end
+  return expanded
 end
 
 -- Argv for the sidecar. Pure, unit-tested via `rex do -e`.
@@ -112,6 +152,7 @@ end
 
 function M.setup(user)
   local opts = merge(defaults, user)
+  opts.binary = M.resolve_binary(opts.binary)
 
   -- [actions] name: lowercase letters, digits, underscores. args: a trailing ? marks optional.
   -- [lua-ref] rex.action{...}
@@ -128,7 +169,7 @@ function M.setup(user)
       if origin == nil then error("blocks_open: no origin block; pass block=ID", 0) end
       if ctx.session_id == nil then error("blocks_open: no session in ctx", 0) end
       local o = merge(opts, {})
-      o.binary = args.binary or opts.binary
+      o.binary = M.resolve_binary(args.binary or opts.binary)
       o.ledger = args.ledger or opts.ledger
       -- [scripts] rex.session.new_split{...} with a rex.layout.block command; [lua-ref] same.
       local split, err = rex.session.new_split{
