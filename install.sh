@@ -32,7 +32,7 @@ USAGE
   if [ -d "$PLUGIN_DIR/.git" ]; then
     git -C "$PLUGIN_DIR" fetch -q --tags origin
   else
-    git clone -q "$REPO_URL" "$PLUGIN_DIR"
+    git -c advice.detachedHead=false clone -q "$REPO_URL" "$PLUGIN_DIR"
   fi
 
   REF="${REF:-$(git -C "$PLUGIN_DIR" -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n1)}"

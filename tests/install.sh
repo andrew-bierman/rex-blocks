@@ -19,7 +19,7 @@ out1="$(run)"; out2="$(run)"
 [ -f "$CFG/plugins/rex-blocks/lua/rex_blocks.lua" ] || fail "plugin not cloned"
 [ "$(git -C "$CFG/plugins/rex-blocks" rev-parse HEAD)" = "$REV" ] || fail "wrong ref checked out"
 [ "$(cat "$CFG/init.lua")" = "-- user line" ] || fail "init.lua was modified"
-[ "$out1" = "$out2" ] || fail "re-run output differs (not idempotent)"
+[ "$out1" = "$out2" ] || { diff <(printf %s "$out1") <(printf %s "$out2") >&2 || true; fail "re-run output differs (not idempotent)"; }
 grep -q 'rex-ledger is not installed' <<<"$out1" || fail "missing rex-ledger warning"
 grep -q 'rex_blocks").setup' <<<"$out1" || fail "snippet not printed"
 grep -q 'is not on PATH' <<<"$out1" || fail "missing PATH warning"
