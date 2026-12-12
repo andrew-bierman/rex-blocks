@@ -199,8 +199,12 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
             )
             assert tr.returncode == 0, f"--type-command failed: stdout={tr.stdout!r} stderr={tr.stderr!r}"
             origin_cap = rex_cmd("capture", "-s", sid, "-b", bid, "--trim").stdout
-            assert f"$ {quoted_command}" in origin_cap.splitlines(), (
-                f"origin pane missing the exact staged command:\n{origin_cap}"
+            origin_lines = [line for line in origin_cap.splitlines() if line.strip()]
+            assert "e2e-typed quoted arg" not in origin_lines, (
+                f"origin pane executed the staged command:\n{origin_cap}"
+            )
+            assert origin_lines[-1:] == [f"$ {quoted_command}"], (
+                f"origin pane did not end with the exact staged command:\n{origin_cap}"
             )
             print("PASS 4/8: rex-blocks --type-command (minimal PATH) -> resolved rex & typed quoted command")
 

@@ -18,7 +18,7 @@ command -v rex
 rex version
 sha256sum "$rex_bin"
 mise trust
-mise exec -- cargo build --locked
+mise exec -- cargo build --locked &&
 REX_BLOCKS_BIN="$PWD/target/debug/rex-blocks" python3 -I tests/minimal-path-e2e.py
 ```
 
