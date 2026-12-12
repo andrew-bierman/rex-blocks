@@ -2,6 +2,28 @@
 
 Rex Blocks 0.1.0 ships as a Linux source install. The supported preview uses Rex `0.1.0-preview.22` (API revision 19), the Rust toolchain pinned in [mise.toml](../mise.toml), and the rex-ledger Bash hook. Follow the launch decision in the [roadmap](ROADMAP.md). The [GitHub releases](https://github.com/andrew-bierman/rex-blocks/releases) and [Actions](https://github.com/andrew-bierman/rex-blocks/actions) inventories were empty at the roadmap snapshot. The repository has no Apple or TestFlight release configuration.
 
+## Verify minimal PATH on Linux x86-64
+
+Run the committed E2E harness from a clean worktree at the candidate commit. Use the direct Rex `0.1.0-preview.22` executable (API revision 19), named `rex`, and put its directory first on the caller's PATH. Run this proof before setting up the smoke endpoint wrapper below. Use a short SSD-backed `TMPDIR` so the harness's Unix socket path fits the platform limit.
+
+```bash
+rex_bin=$(realpath /absolute/path/to/preview.22/rex)
+export PATH="${rex_bin%/*}:$PATH"
+mkdir -p "$HOME/.cache"
+TMPDIR=$(mktemp -d "$HOME/.cache/rb-e2e.XXXXXX")
+export TMPDIR CARGO_BUILD_JOBS=3
+
+git rev-parse HEAD
+command -v rex
+rex version
+sha256sum "$rex_bin"
+mise trust
+mise exec -- cargo build --locked
+REX_BLOCKS_BIN="$PWD/target/debug/rex-blocks" python3 -I tests/minimal-path-e2e.py
+```
+
+Record the full combined output and both exit statuses. The harness reports its isolated server's endpoint, PID, API revision, and `PATH=/usr/bin:/bin`, followed by eight individual results. Keep the E2E transcript distinct from the `mise run install-test` receipt. The correcting PR holds links to the exact-commit transcript and CI. [Find the correcting PR](https://github.com/andrew-bierman/rex-blocks/pulls?q=is%3Apr+in%3Abody+rxbl-1nlcw).
+
 ## Build and verify an isolated install
 
 Start in a dedicated worktree at the candidate commit. Keep its commit and Lua plugin paired with the binary you build. Export the exact Ledger checkout you intend to verify in `REX_LEDGER_SOURCE`. The [verified Ledger revision](https://github.com/andrew-bierman/rex-ledger/tree/97467518d3a51d21c1b6ab774b2d752c77d9e3c9) is the starting point for reproducing the roadmap proof.

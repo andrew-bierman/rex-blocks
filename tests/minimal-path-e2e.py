@@ -103,18 +103,29 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
                     timeout=15,
                 )
 
-            # Create an origin pane with a deterministic bash prompt (works without login wrapper).
-            shell = "/bin/bash" if Path("/bin/bash").is_file() else "/bin/sh"
+            status = json.loads(rex_cmd("server", "status", "--json").stdout)
+            actual_server = (status["endpoint"], status["pid"], status["api_revision"])
+            expected_server = (endpoint, server.pid, 19)
+            assert actual_server == expected_server, (
+                f"unexpected Rex server (endpoint, pid, api_revision): "
+                f"expected {expected_server!r}, got {actual_server!r}"
+            )
+            print(
+                f"Rex server endpoint={endpoint} pid={server.pid} "
+                f"api_revision={status['api_revision']} PATH={min_env['PATH']}"
+            )
+
+            # Set the deterministic prompt only for the Bash process in the origin pane.
             new_res = json.loads(
                 rex_cmd(
                     "new",
                     "e2e",
                     "--shell=none",
-                    "--env",
-                    "PS1=$ ",
                     "--json",
                     "--",
-                    shell,
+                    "/usr/bin/env",
+                    "PS1=$ ",
+                    "/bin/bash",
                     "--norc",
                     "--noprofile",
                 ).stdout
@@ -128,7 +139,7 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
                 rex_cmd("do", "blocks_pick", "-s", sid, "-b", bid, "--json").stdout
             )
             assert pick_empty == {"count": 0}, f"unexpected empty blocks_pick: {pick_empty}"
-            print("PASS 1/4: blocks_pick (missing ledger, minimal PATH) -> count=0")
+            print("PASS 1/8: blocks_pick (missing ledger, minimal PATH) -> count=0")
 
             # 2. blocks_pick with seeded XDG ledger (~/.local/share/rex-ledger/commands/...).
             ledger_dir = root / ".local/share/rex-ledger/commands"
@@ -155,7 +166,7 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
             assert pick_seeded.get("cancelled") is True and pick_seeded.get("reason") == "no_client", (
                 f"unexpected seeded blocks_pick: {pick_seeded}"
             )
-            print("PASS 2/4: blocks_pick (seeded ~/.local/share/rex-ledger, minimal PATH) -> reached picker")
+            print("PASS 2/8: blocks_pick (seeded ~/.local/share/rex-ledger, minimal PATH) -> reached picker")
 
             # 3. blocks_open resolves ~/.local/bin/rex-blocks and opens the TUI reading ~/.local/share/rex-ledger.
             opened = json.loads(
@@ -166,15 +177,16 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
             time.sleep(0.8)
             cap = rex_cmd("capture", "-s", sid, "-b", split_bid, "--trim").stdout
             assert "echo e2e-seeded" in cap, f"blocks_open TUI did not render seeded command:\n{cap}"
-            print("PASS 3/4: blocks_open (minimal PATH) -> TUI rendered seeded command from ~/.local/share/rex-ledger")
+            print("PASS 3/8: blocks_open (minimal PATH) -> TUI rendered seeded command from ~/.local/share/rex-ledger")
 
             # 4. rex-blocks --type-command under minimal PATH resolves ~/.local/bin/rex and types into origin pane.
             type_env = {**min_env, "REX_SERVER": endpoint}
+            quoted_command = "echo e2e-typed 'quoted arg'"
             tr = subprocess.run(
                 [
                     str(local_bin / "rex-blocks"),
                     "--type-command",
-                    "echo e2e-typed 'quoted arg'",
+                    quoted_command,
                     "--session",
                     sid,
                     "--origin",
@@ -187,16 +199,22 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
             )
             assert tr.returncode == 0, f"--type-command failed: stdout={tr.stdout!r} stderr={tr.stderr!r}"
             origin_cap = rex_cmd("capture", "-s", sid, "-b", bid, "--trim").stdout
-            assert "echo e2e-typed 'quoted arg'" in origin_cap, f"origin pane missing typed command:\n{origin_cap}"
+            assert f"$ {quoted_command}" in origin_cap.splitlines(), (
+                f"origin pane missing the exact staged command:\n{origin_cap}"
+            )
             print("PASS 4/8: rex-blocks --type-command (minimal PATH) -> resolved rex & typed quoted command")
 
             # 5. blocks_open with nonexistent binary fails cleanly instead of returning ok with a dead split.
+            missing_binary = "/nonexistent/rex-blocks-missing"
             bad_open = rex_cmd(
                 "do", "blocks_open", "-s", sid, "-b", bid, "--json",
-                "binary=/nonexistent/rex-blocks-missing",
+                f"binary={missing_binary}",
                 check=False,
             )
             assert bad_open.returncode != 0, f"blocks_open should fail on missing binary: {bad_open.stdout}"
+            assert f"blocks_open: binary not usable at {missing_binary}" in bad_open.stderr, (
+                f"missing blocks_open preflight diagnostic: {bad_open.stderr!r}"
+            )
             print("PASS 5/8: blocks_open (missing binary) -> failed cleanly before new_split")
 
             # 6. Adversarial ledger: non-git dir with spaces & quotes, empty + corrupted lines, --list/--failed/--agent/--limit.
@@ -218,13 +236,14 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
             )
             assert "false 'a'" in tsv.stdout and "echo 'b'" in tsv.stdout, f"unexpected --list output: {tsv.stdout!r}"
             assert "skipped 2 unreadable ledger lines" in tsv.stderr, f"expected skip count in stderr: {tsv.stderr!r}"
+            print("PASS 6/8: --list (spaced and quoted Ledger path) -> listed valid rows and skipped two unreadable rows")
 
             # 7. blocks_pick with --ledger pointing to spaced/quoted dir + failed/agent filters.
             pick_weird = json.loads(
                 rex_cmd("do", "blocks_pick", "-s", sid, "-b", bid, "--json", f"ledger={weird_dir}", "failed=true", "agent=true").stdout
             )
             assert pick_weird.get("cancelled") is True and pick_weird.get("reason") == "no_client", f"unexpected pick_weird: {pick_weird}"
-            print("PASS 6/8 & 7/8: --list + blocks_pick (spaced/quoted non-git ledger, corrupt lines, filters)")
+            print("PASS 7/8: blocks_pick (explicit Ledger with failed and agent filters) -> reached picker")
 
             # 8. --type-command rejects control characters and empty commands.
             bad_ctrl = subprocess.run(
@@ -235,8 +254,9 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
                 [str(local_bin / "rex-blocks"), "--type-command", "   ", "--session", sid, "--origin", bid],
                 env=type_env, text=True, capture_output=True, timeout=10,
             )
-            assert bad_ctrl.returncode != 0 and bad_empty.returncode != 0
-            print("PASS 8/8: --type-command rejects control chars & empty commands")
+            assert bad_ctrl.returncode != 0, "--type-command accepted a control character"
+            assert bad_empty.returncode != 0, "--type-command accepted a whitespace-only command"
+            print("PASS 8/8: --type-command rejected control-character and whitespace-only commands")
 
             rex_cmd("kill", sid)
         finally:
