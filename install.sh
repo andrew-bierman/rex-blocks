@@ -35,7 +35,15 @@ USAGE
     git -c advice.detachedHead=false clone -q "$REPO_URL" "$PLUGIN_DIR"
   fi
 
-  REF="${REF:-$(git -C "$PLUGIN_DIR" -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n1)}"
+  if [ -z "${REF:-}" ]; then
+    REF="$(git -C "$PLUGIN_DIR" -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n1)"
+    # The published v0.2.0 points to Cargo 0.1.0. Use the CI-verified
+    # replacement only for that exact tag, preserving explicit rollback.
+    if [ "$REF" = v0.2.0 ] &&
+       [ "$(git -C "$PLUGIN_DIR" rev-parse 'refs/tags/v0.2.0^{commit}')" = c4584d94c96bd519d8f4619d42a8737094b4b7c3 ]; then
+      REF=a7a9bb2ccb8e4044b0db54d5be6b8411267826e4
+    fi
+  fi
   [ -n "$REF" ] || REF="$(git -C "$PLUGIN_DIR" symbolic-ref --short -q refs/remotes/origin/HEAD | sed 's#^origin/##' || true)"
   [ -n "$REF" ] || { echo "could not determine a ref to install; set REF=..." >&2; exit 1; }
   if git -C "$PLUGIN_DIR" show-ref -q --verify "refs/remotes/origin/$REF"; then
