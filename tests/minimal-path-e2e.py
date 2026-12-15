@@ -60,6 +60,7 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
         # True minimal launchd/systemd environment: PATH=/usr/bin:/bin ONLY.
         min_env = {
             "HOME": str(root),
+            "TMPDIR": str(root),
             "USER": os.environ.get("USER", "user"),
             "PATH": "/usr/bin:/bin",
         }
@@ -105,7 +106,7 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
 
             status = json.loads(rex_cmd("server", "status", "--json").stdout)
             actual_server = (status["endpoint"], status["pid"], status["api_revision"])
-            expected_server = (endpoint, server.pid, 19)
+            expected_server = (endpoint, server.pid, int(os.environ.get("REX_BLOCKS_TEST_API", "19")))
             assert actual_server == expected_server, (
                 f"unexpected Rex server (endpoint, pid, api_revision): "
                 f"expected {expected_server!r}, got {actual_server!r}"

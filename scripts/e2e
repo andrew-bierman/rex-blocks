@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export TMPDIR="${TMPDIR:-$HOME/.cache/rex-e2e}"
+mkdir -p "$TMPDIR"
+rex version
+cargo build --locked
+REX_BLOCKS_TEST_API=31 python3 -I tests/minimal-path-e2e.py
