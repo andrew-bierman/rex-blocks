@@ -22,6 +22,8 @@ local defaults = {
   binary = "rex-blocks",   -- sidecar executable (absolute path recommended)
   bin = nil,               -- optional PixelGUI binary override (defaults to "rex-blocks-pixel")
   renderer = "tui",        -- "tui" | "pixel" | "auto"
+  placement = "auto",      -- "auto" | "panel" | "split"
+  panel_bounds = { 0.12, 0.08, 0.76, 0.84 }, -- floating layer bounds { x, y, w, h }
   transparent = true,      -- pass --transparent to PixelGUI
   ledger = nil,            -- ledger dir or JSONL file; nil = sidecar default
   direction = "horizontal",
@@ -141,6 +143,22 @@ function M.validate_opts(opts)
   if opts.renderer ~= "tui" and opts.renderer ~= "pixel" and opts.renderer ~= "auto" then
     error("rex_blocks: invalid renderer '" .. tostring(opts.renderer) .. "' (expected 'tui', 'pixel', or 'auto')", 0)
   end
+  if opts.placement ~= nil and opts.placement ~= "auto" and opts.placement ~= "panel" and opts.placement ~= "split" then
+    error("rex_blocks: invalid placement '" .. tostring(opts.placement) .. "' (expected 'auto', 'panel', or 'split')", 0)
+  end
+  if opts.panel_bounds ~= nil then
+    if type(opts.panel_bounds) ~= "table" or #opts.panel_bounds ~= 4 then
+      error("rex_blocks: panel_bounds must be a 4-element table { x, y, w, h }", 0)
+    end
+    for i = 1, 4 do
+      if type(opts.panel_bounds[i]) ~= "number" then
+        error("rex_blocks: panel_bounds[" .. i .. "] must be a number", 0)
+      end
+    end
+    if opts.panel_bounds[3] <= 0 or opts.panel_bounds[4] <= 0 then
+      error("rex_blocks: panel_bounds width and height must be positive", 0)
+    end
+  end
   if type(opts.transparent) ~= "boolean" then
     error("rex_blocks: transparent must be a boolean", 0)
   end
@@ -148,6 +166,13 @@ function M.validate_opts(opts)
     error("rex_blocks: bin must be a non-empty string or nil", 0)
   end
   return opts
+end
+
+function M.resolve_placement(opts, use_pixel)
+  if opts.placement == "panel" or (opts.placement == "auto" and use_pixel) then
+    return "panel"
+  end
+  return "split"
 end
 
 -- Build pick items from `rex-blocks --list --json` output lines (oldest first;
@@ -217,7 +242,7 @@ function M.setup(user, ctx)
     description = "Open the rex-blocks sidecar in a split next to this pane.",
     category = "Blocks",
     keywords = "blocks warp commands history ledger",
-    args = { block = "string?", binary = "string?", bin = "string?", renderer = "string?", ledger = "string?", focus = "boolean?" },
+    args = { block = "string?", binary = "string?", bin = "string?", renderer = "string?", placement = "string?", ledger = "string?", focus = "boolean?" },
     run = function(ctx, args)
       -- [actions] ctx.block_id is the action's block, ctx.session_id its session.
       local origin = args.block or ctx.block_id
@@ -225,6 +250,7 @@ function M.setup(user, ctx)
       if ctx.session_id == nil then error("blocks_open: no session in ctx", 0) end
       local o = M.validate_opts(merge(opts, {
         renderer = args.renderer or opts.renderer,
+        placement = args.placement or opts.placement,
         bin = args.bin or opts.bin,
         ledger = args.ledger or opts.ledger,
       }))
@@ -246,42 +272,44 @@ function M.setup(user, ctx)
         end
       end
 
-      if use_pixel then
-        local split, err = rex.session.new_split{
+      if not use_pixel then
+        o.binary = M.resolve_binary(args.binary or opts.binary, { prefix = prefix })
+        local probe, perr = rex.exec({ o.binary, "--version" }, { timeout = 3 })
+        if probe == nil or not probe.ok then
+          error("blocks_open: binary not usable at " .. tostring(o.binary) .. ": " ..
+            tostring(perr or (probe and probe.stderr)), 0)
+        end
+      end
+
+      local cmd = use_pixel and M.pixel_argv(o, ctx.session_id, origin) or M.argv(o, ctx.session_id, origin)
+      local layout = rex.layout.block{
+        flavor = SHELL,
+        options = { command = cmd },
+      }
+      local placement = M.resolve_placement(o, use_pixel)
+      local target, err
+      if placement == "panel" then
+        target, err = rex.session.new_layer{
+          session_id = ctx.session_id,
+          bounds = o.panel_bounds,
+          focus = args.focus ~= false,
+          layout = layout,
+        }
+      else
+        -- [scripts] rex.session.new_split{...} with a rex.layout.block command; [lua-ref] same.
+        target, err = rex.session.new_split{
           anchor_id = origin,
           direction = o.direction,
           side = o.side,
           ratio = o.ratio,
           focus = args.focus ~= false,
-          layout = rex.layout.block{
-            flavor = SHELL,
-            options = { command = M.pixel_argv(o, ctx.session_id, origin) },
-          },
+          layout = layout,
         }
-        if err ~= nil then error(err, 0) end
-        return { block_id = split.block_ids[1], origin = origin, renderer = "pixel" }
       end
-
-      o.binary = M.resolve_binary(args.binary or opts.binary, { prefix = prefix })
-      local probe, perr = rex.exec({ o.binary, "--version" }, { timeout = 3 })
-      if probe == nil or not probe.ok then
-        error("blocks_open: binary not usable at " .. tostring(o.binary) .. ": " ..
-          tostring(perr or (probe and probe.stderr)), 0)
-      end
-      -- [scripts] rex.session.new_split{...} with a rex.layout.block command; [lua-ref] same.
-      local split, err = rex.session.new_split{
-        anchor_id = origin,
-        direction = o.direction,
-        side = o.side,
-        ratio = o.ratio,
-        focus = args.focus ~= false,
-        layout = rex.layout.block{
-          flavor = SHELL,
-          options = { command = M.argv(o, ctx.session_id, origin) },
-        },
-      }
       if err ~= nil then error(err, 0) end
-      return { block_id = split.block_ids[1], origin = origin }
+      local res = { block_id = target.block_ids[1], origin = origin, placement = placement }
+      if use_pixel then res.renderer = "pixel" end
+      return res
     end,
   }
 

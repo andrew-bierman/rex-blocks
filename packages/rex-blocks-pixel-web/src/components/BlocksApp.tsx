@@ -10,8 +10,7 @@ import {
   XIcon,
 } from "lucide-react";
 import { filterBlocks, resolveAuthToken } from "../blocks-state";
-import { cn } from "../lib/glass-cn";
-import { glassVariants } from "../lib/glass-variants";
+import { cn } from "../lib/utils";
 import type { BlocksSnapshot, FilterMode } from "../types";
 import { BlockCard } from "./BlockCard";
 
@@ -127,46 +126,41 @@ export function BlocksApp() {
     themeMode === "dark" ? MoonIcon : themeMode === "light" ? SunIcon : MonitorIcon;
 
   return (
-    <div className="min-h-screen flex flex-col p-3 sm:p-4 gap-3 text-foreground">
-      <header
-        className={cn(
-          glassVariants({ variant: "liquid", elevation: "raised" }),
-          "sticky top-3 z-20 rounded-surface px-3.5 py-2.5 flex flex-col gap-2.5",
-        )}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <TerminalSquareIcon className="size-4 text-primary shrink-0" />
-            <h1 className="type-headline text-[14px] font-semibold truncate">
+    <div className="min-h-screen flex flex-col bg-canvas text-foreground">
+      <header className="sticky top-0 z-20 bg-canvas border-b border-hairline px-2.5 py-2 sm:px-3.5 flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <TerminalSquareIcon className="size-4 text-accent shrink-0" />
+            <h1 className="text-[13px] font-semibold tracking-tight truncate">
               Rex Blocks
             </h1>
             {snapshot?.origin && (
-              <span className="hidden sm:inline-flex items-center rounded-full bg-fill px-2 py-0.5 font-glass-mono text-[11px] text-muted-foreground truncate max-w-[180px]">
+              <span className="hidden sm:inline-flex items-center rounded-[4px] border border-hairline bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-muted truncate max-w-[180px]">
                 {snapshot.origin}
               </span>
             )}
-            <span className="inline-flex items-center rounded-full bg-fill px-2 py-0.5 text-[11px] text-muted-foreground tabular-nums">
+            <span className="inline-flex items-center rounded-[4px] border border-hairline bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-muted tabular-nums shrink-0">
               {visibleBlocks.length}
-              {snapshot ? ` / ${snapshot.blocks.length}` : ""}
+              {snapshot ? `/${snapshot.blocks.length}` : ""}
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={toggleAll}
               title={defaultExpanded ? "Collapse all" : "Expand all"}
-              className="inline-flex items-center gap-1 rounded-control-xs bg-fill hover:bg-fill-strong px-2.5 py-1 text-[11px] font-medium transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-ui border border-hairline bg-surface hover:bg-surface-hover px-2 py-1 text-[11px] font-medium text-foreground transition-colors cursor-pointer whitespace-nowrap"
             >
               {defaultExpanded ? (
                 <>
                   <ChevronsDownUpIcon className="size-3.5" />
-                  <span>Collapse All</span>
+                  <span className="hidden xs:inline sm:inline">Collapse All</span>
                 </>
               ) : (
                 <>
                   <ChevronsUpDownIcon className="size-3.5" />
-                  <span>Expand All</span>
+                  <span className="hidden xs:inline sm:inline">Expand All</span>
                 </>
               )}
             </button>
@@ -175,36 +169,37 @@ export function BlocksApp() {
               type="button"
               onClick={cycleTheme}
               title={`Theme: ${themeMode}`}
-              className="inline-flex items-center justify-center rounded-control-xs bg-fill hover:bg-fill-strong p-1.5 transition-colors cursor-pointer"
+              aria-label={`Theme: ${themeMode}`}
+              className="inline-flex items-center justify-center rounded-ui border border-hairline bg-surface hover:bg-surface-hover p-1.5 text-foreground transition-colors cursor-pointer"
             >
               <ThemeIcon className="size-3.5" />
             </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex-1 min-w-[200px]">
-            <SearchIcon className="size-3.5 text-muted-foreground absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative flex-1 min-w-[160px]">
+            <SearchIcon className="size-3.5 text-muted absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search command, cwd, or output..."
-              className="w-full rounded-control-sm bg-fill pl-8 pr-7 py-1.5 text-[12.5px] text-foreground placeholder:text-muted-foreground outline-none focus:ring-2 focus:ring-ring"
+              placeholder="Filter commands, cwd, output..."
+              className="w-full rounded-ui border border-hairline bg-surface pl-7 pr-7 py-1 text-[12px] text-foreground placeholder:text-muted outline-none focus:border-accent"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery("")}
                 aria-label="Clear search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-foreground cursor-pointer"
               >
                 <XIcon className="size-3.5" />
               </button>
             )}
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             {FILTER_OPTIONS.map((opt) => {
               const active = filter === opt.id;
               return (
@@ -213,10 +208,10 @@ export function BlocksApp() {
                   type="button"
                   onClick={() => setFilter(opt.id)}
                   className={cn(
-                    "rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer",
+                    "rounded-ui border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
                     active
-                      ? "bg-primary text-primary-foreground shadow-sm"
-                      : "bg-fill hover:bg-fill-strong text-foreground/85",
+                      ? "border-accent bg-accent text-accent-fg"
+                      : "border-hairline bg-surface hover:bg-surface-hover text-foreground",
                   )}
                 >
                   {opt.label}
@@ -227,49 +222,41 @@ export function BlocksApp() {
         </div>
       </header>
 
-      {error && (
-        <div
-          className={cn(
-            glassVariants({ variant: "material", tint: "destructive" }),
-            "rounded-surface px-3.5 py-2.5 text-[12.5px] text-destructive-ink",
-          )}
-        >
-          {error}
-        </div>
-      )}
-
-      {snapshot && (snapshot.skipped > 0 || snapshot.olderHistoryNotLoaded) && (
-        <div className="flex flex-wrap items-center gap-2 px-1 text-[11px] text-muted-foreground">
-          {snapshot.skipped > 0 && <span>{snapshot.skipped} lines skipped</span>}
-          {snapshot.olderHistoryNotLoaded && (
-            <span>(older history not loaded)</span>
-          )}
-        </div>
-      )}
-
-      <main className="flex-1 flex flex-col gap-2 pb-6">
-        {snapshot && visibleBlocks.length === 0 ? (
-          <div
-            className={cn(
-              glassVariants({ variant: "material", intensity: "subtle" }),
-              "rounded-surface p-8 text-center text-[13px] text-muted-foreground",
-            )}
-          >
-            {snapshot.blocks.length === 0
-              ? "No recorded commands for this pane yet."
-              : "No commands match the current filter."}
+      <div className="flex-1 flex flex-col gap-2 px-2.5 py-2.5 sm:px-3.5 sm:py-3">
+        {error && (
+          <div className="rounded-ui border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger">
+            {error}
           </div>
-        ) : (
-          visibleBlocks.map((block) => (
-            <BlockCard
-              key={block.id}
-              block={block}
-              expanded={overrides[block.id] ?? defaultExpanded}
-              onToggle={() => toggleOne(block.id)}
-            />
-          ))
         )}
-      </main>
+
+        {snapshot && (snapshot.skipped > 0 || snapshot.olderHistoryNotLoaded) && (
+          <div className="flex flex-wrap items-center gap-2 px-0.5 text-[11px] text-muted">
+            {snapshot.skipped > 0 && <span>{snapshot.skipped} lines skipped</span>}
+            {snapshot.olderHistoryNotLoaded && (
+              <span>(older history not loaded)</span>
+            )}
+          </div>
+        )}
+
+        <main className="flex-1 flex flex-col gap-1.5 pb-4">
+          {snapshot && visibleBlocks.length === 0 ? (
+            <div className="rounded-ui border border-hairline bg-surface p-6 text-center text-[12.5px] text-muted">
+              {snapshot.blocks.length === 0
+                ? "No recorded commands for this pane yet."
+                : "No commands match the current filter."}
+            </div>
+          ) : (
+            visibleBlocks.map((block) => (
+              <BlockCard
+                key={block.id}
+                block={block}
+                expanded={overrides[block.id] ?? defaultExpanded}
+                onToggle={() => toggleOne(block.id)}
+              />
+            ))
+          )}
+        </main>
+      </div>
     </div>
   );
 }
