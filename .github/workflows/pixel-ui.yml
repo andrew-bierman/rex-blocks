@@ -1,0 +1,64 @@
+name: PixelGUI (Bun + PixelGUI)
+
+on:
+  pull_request:
+    paths:
+      - "packages/rex-blocks-pixel/**"
+      - "packages/rex-blocks-pixel-web/**"
+      - "lua/rex_blocks.lua"
+      - "tests/lua_unit.lua"
+      - ".github/workflows/pixel-ui.yml"
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths:
+      - "packages/rex-blocks-pixel/**"
+      - "packages/rex-blocks-pixel-web/**"
+      - "lua/rex_blocks.lua"
+      - "tests/lua_unit.lua"
+      - ".github/workflows/pixel-ui.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pixel-ui:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install LuaJIT for Lua unit tests
+        run: brew install luajit
+
+      - name: Build and test rex-blocks-pixel-web
+        working-directory: packages/rex-blocks-pixel-web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+          bun test
+
+      - name: Typecheck, compile, and test rex-blocks-pixel
+        working-directory: packages/rex-blocks-pixel
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run typecheck
+          bun run build
+          bun test
+
+      - name: Run Lua unit tests
+        run: luajit tests/lua_unit.lua
+
+      - name: Upload rex-blocks-pixel-darwin-arm64 binary
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        run: cp packages/rex-blocks-pixel/dist/rex-blocks-pixel rex-blocks-pixel-darwin-arm64
+
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: rex-blocks-pixel-darwin-arm64
+          path: rex-blocks-pixel-darwin-arm64

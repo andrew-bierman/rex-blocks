@@ -1,0 +1,345 @@
+#!/usr/bin/env bun
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { defaultLedgerDir } from "./ledger";
+import { startBlocksServer } from "./server";
+
+const VERSION = "0.1.0";
+
+const HELP_TEXT = `rex-blocks-pixel v${VERSION}
+
+Usage:
+  rex-blocks-pixel open --session <id> --origin <block> [--ledger <path>] [--transparent]
+  rex-blocks-pixel serve --session <id> --origin <block> [--ledger <path>] [--port <n>]
+  rex-blocks-pixel setup
+  rex-blocks-pixel --help | --version
+
+Commands:
+  open    Start the local HTTP/SSE server and open the PixelGUI WebView window
+  serve   Start the loopback HTTP/SSE server and print { url, token, port } JSON
+  setup   Install @zenbu-labs/pixel Electron runtime into ~/.local/share/rex-pixel
+
+Options:
+  --session <id>     Rex session ID
+  --origin <block>   Rex origin block ID
+  --ledger <path>    Ledger directory or JSONL file (default: $REX_LEDGER_DIR or ~/.local/share/rex-ledger)
+  --transparent      Enable transparent PixelGUI WebView window
+  --port <n>         Port for "serve" mode (default: 0 / ephemeral)
+  -h, --help         Show this help message
+  -v, --version      Show version
+`;
+
+export interface ParsedArgs {
+  command: "open" | "serve" | "setup" | "help" | "version";
+  session?: string;
+  origin?: string;
+  ledger?: string;
+  transparent: boolean;
+  port: number;
+}
+
+export function parseCliArgs(argv: string[]): ParsedArgs {
+  if (argv.length === 0 || argv.includes("--help") || argv.includes("-h")) {
+    return { command: "help", transparent: false, port: 0 };
+  }
+  if (argv.includes("--version") || argv.includes("-v")) {
+    return { command: "version", transparent: false, port: 0 };
+  }
+
+  const cmd = argv[0];
+  if (cmd === "setup") {
+    return { command: "setup", transparent: false, port: 0 };
+  }
+  if (cmd !== "open" && cmd !== "serve") {
+    throw new Error(`Unknown command "${cmd}". Run "rex-blocks-pixel --help" for usage.`);
+  }
+
+  let session: string | undefined;
+  let origin: string | undefined;
+  let ledger: string | undefined;
+  let transparent = false;
+  let port = 0;
+
+  for (let i = 1; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--session") {
+      if (i + 1 >= argv.length) throw new Error("--session requires a value.");
+      session = argv[++i];
+    } else if (arg === "--origin") {
+      if (i + 1 >= argv.length) throw new Error("--origin requires a value.");
+      origin = argv[++i];
+    } else if (arg === "--ledger") {
+      if (i + 1 >= argv.length) throw new Error("--ledger requires a path.");
+      ledger = argv[++i];
+    } else if (arg === "--transparent") {
+      transparent = true;
+    } else if (arg === "--port") {
+      if (i + 1 >= argv.length) throw new Error("--port requires a port number.");
+      const parsed = Number(argv[++i]);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+        throw new Error(`Invalid port: ${argv[i]}`);
+      }
+      port = parsed;
+    } else {
+      throw new Error(`Unknown option: ${arg}`);
+    }
+  }
+
+  if (!session) {
+    throw new Error(`Missing --session <id> for "${cmd}".`);
+  }
+  if (!origin) {
+    throw new Error(`Missing --origin <block> for "${cmd}".`);
+  }
+
+  return { command: cmd, session, origin, ledger, transparent, port };
+}
+
+function findDirUpwards(startDir: string, predicate: (dir: string) => boolean): string | null {
+  let dir = path.resolve(startDir);
+  while (true) {
+    if (predicate(dir)) return dir;
+    const parent = path.dirname(dir);
+    if (parent === dir) return null;
+    dir = parent;
+  }
+}
+
+export function getPixelBootstrapDir(): string {
+  const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share");
+  return path.join(dataHome, "rex-pixel");
+}
+
+export function getLegacyPixelBootstrapDir(): string {
+  const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share");
+  return path.join(dataHome, "rat-chat", "pixel");
+}
+
+function hasPixelPackage(pkgDir: string): boolean {
+  return fs.existsSync(path.join(pkgDir, "dist", "bootstrap.js"));
+}
+
+export function findPixelPackageDir(
+  roots: string[] = [path.dirname(process.execPath), import.meta.dir, process.cwd()],
+): string {
+  if (process.env.PIXEL_PACKAGE_DIR) {
+    return path.resolve(process.env.PIXEL_PACKAGE_DIR);
+  }
+  for (const start of roots) {
+    const found = findDirUpwards(start, (dir) =>
+      hasPixelPackage(path.join(dir, "node_modules", "@zenbu-labs", "pixel")),
+    );
+    if (found) {
+      return path.join(found, "node_modules", "@zenbu-labs", "pixel");
+    }
+  }
+
+  const extraCandidates = [
+    path.join(getPixelBootstrapDir(), "node_modules", "@zenbu-labs", "pixel"),
+    path.join(getLegacyPixelBootstrapDir(), "node_modules", "@zenbu-labs", "pixel"),
+    path.join(os.homedir(), ".bun", "install", "global", "node_modules", "@zenbu-labs", "pixel"),
+    "/opt/homebrew/lib/node_modules/@zenbu-labs/pixel",
+    "/usr/local/lib/node_modules/@zenbu-labs/pixel",
+  ];
+  for (const candidate of extraCandidates) {
+    if (hasPixelPackage(candidate)) {
+      return candidate;
+    }
+  }
+
+  throw new Error(
+    "Could not locate @zenbu-labs/pixel runtime. Run `rex-blocks-pixel setup` or set PIXEL_PACKAGE_DIR / PIXEL_ELECTRON_APP.",
+  );
+}
+
+function runSetup(): number {
+  const dir = getPixelBootstrapDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const manifestPath = path.join(dir, "package.json");
+  if (!fs.existsSync(manifestPath)) {
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify(
+        {
+          name: "rex-pixel-runtime",
+          private: true,
+          trustedDependencies: ["@zenbu-labs/pixel"],
+        },
+        null,
+        2,
+      ) + "\n",
+      "utf8",
+    );
+  }
+  process.stdout.write(`Installing @zenbu-labs/pixel runtime into ${dir}...\n`);
+  const res = spawnSync("bun", ["add", "@zenbu-labs/pixel"], {
+    cwd: dir,
+    stdio: "inherit",
+  });
+  if (res.status !== 0) {
+    return res.status ?? 1;
+  }
+  const postinstall = path.join(dir, "node_modules", "@zenbu-labs", "pixel", "scripts", "postinstall.mjs");
+  const marker = path.join(dir, "node_modules", "@zenbu-labs", "pixel", "electron", "dist", ".zenbu-electron-sha256");
+  if (fs.existsSync(postinstall) && !fs.existsSync(marker)) {
+    const postRes = spawnSync("node", [postinstall], { cwd: dir, stdio: "inherit" });
+    if (postRes.status !== 0) {
+      return postRes.status ?? 1;
+    }
+  }
+  process.stdout.write("PixelGUI runtime is ready.\n");
+  return 0;
+}
+
+function resolveAppExecutable(appPath: string): string {
+  if (!appPath.endsWith(".app")) {
+    if (!fs.existsSync(appPath)) {
+      throw new Error(`PIXEL_ELECTRON_APP does not exist: ${appPath}`);
+    }
+    return appPath;
+  }
+  const plist = path.join(appPath, "Contents", "Info.plist");
+  let executableName: string;
+  try {
+    executableName = execFileSync(
+      "plutil",
+      ["-extract", "CFBundleExecutable", "raw", "-o", "-", plist],
+      { encoding: "utf8" },
+    ).trim();
+  } catch {
+    throw new Error(`Invalid .app bundle (missing CFBundleExecutable in ${plist}).`);
+  }
+  const bin = path.join(appPath, "Contents", "MacOS", executableName);
+  if (!fs.existsSync(bin)) {
+    throw new Error(`Electron executable not found inside bundle: ${bin}`);
+  }
+  return bin;
+}
+
+function resolveElectronBinary(pixelPkgDir: string): string {
+  const override = process.env.PIXEL_ELECTRON_APP;
+  if (override) {
+    return resolveAppExecutable(override);
+  }
+  const distDir = path.join(pixelPkgDir, "electron", "dist");
+  const marker = path.join(distDir, ".zenbu-electron-sha256");
+  const bin =
+    process.platform === "darwin"
+      ? path.join(distDir, "Electron.app", "Contents", "MacOS", "pixel")
+      : path.join(distDir, "pixel");
+
+  if (!fs.existsSync(marker) || !fs.existsSync(bin)) {
+    throw new Error(
+      `PixelGUI Electron binary is not installed at ${distDir}.\n` +
+        `Run \`node ${path.join(pixelPkgDir, "scripts", "postinstall.mjs")}\` or set PIXEL_ELECTRON_APP=/path/to/Electron.app.`,
+    );
+  }
+  return bin;
+}
+
+function resolvePixelAppEntry(): string {
+  const candidates = [
+    path.join(path.dirname(process.execPath), "pixel-app.js"),
+    path.resolve(import.meta.dir, "../dist/pixel-app.js"),
+    path.resolve(process.cwd(), "dist/pixel-app.js"),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  throw new Error(
+    "Could not find dist/pixel-app.js. Run `bun run build` in packages/rex-blocks-pixel first.",
+  );
+}
+
+async function runPixelHost(bridgeUrl: string, transparent: boolean): Promise<number> {
+  const pixelPkgDir = findPixelPackageDir();
+  const electronBin = resolveElectronBinary(pixelPkgDir);
+  const bootstrap = path.join(pixelPkgDir, "dist", "bootstrap.js");
+  const entry = resolvePixelAppEntry();
+
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    REX_BLOCKS_URL: bridgeUrl,
+    REX_BLOCKS_TRANSPARENT: transparent ? "1" : "0",
+  };
+  delete env.ELECTRON_RUN_AS_NODE;
+
+  const args = [bootstrap, entry, "--url", bridgeUrl];
+  if (transparent) args.push("--transparent");
+
+  const child = spawn(electronBin, args, {
+    stdio: "inherit",
+    env,
+  });
+
+  return new Promise<number>((resolve, reject) => {
+    child.on("error", (err) => reject(err));
+    child.on("close", (code, signal) => {
+      resolve(code ?? (signal ? 128 : 0));
+    });
+  });
+}
+
+async function main(): Promise<number> {
+  const parsed = parseCliArgs(process.argv.slice(2));
+  if (parsed.command === "help") {
+    process.stdout.write(HELP_TEXT);
+    return 0;
+  }
+  if (parsed.command === "version") {
+    process.stdout.write(`rex-blocks-pixel ${VERSION}\n`);
+    return 0;
+  }
+  if (parsed.command === "setup") {
+    return runSetup();
+  }
+
+  const ledgerPath = parsed.ledger ?? defaultLedgerDir();
+  const server = await startBlocksServer({
+    session: parsed.session!,
+    origin: parsed.origin!,
+    ledgerPath,
+    port: parsed.port,
+  });
+
+  const shutdown = () => {
+    server.stop(true);
+  };
+
+  process.on("SIGINT", () => {
+    shutdown();
+    process.exit(130);
+  });
+  process.on("SIGTERM", () => {
+    shutdown();
+    process.exit(143);
+  });
+
+  if (parsed.command === "serve") {
+    process.stdout.write(
+      JSON.stringify({ url: server.url, token: server.token, port: server.port }) + "\n",
+    );
+    await new Promise(() => {
+      // Keep running until SIGINT / SIGTERM
+    });
+    return 0;
+  }
+
+  try {
+    return await runPixelHost(server.url, parsed.transparent);
+  } finally {
+    shutdown();
+  }
+}
+
+if (import.meta.main) {
+  main().then(
+    (code) => process.exit(code),
+    (err) => {
+      process.stderr.write(`rex-blocks-pixel: ${err instanceof Error ? err.message : String(err)}\n`);
+      process.exit(1);
+    },
+  );
+}
