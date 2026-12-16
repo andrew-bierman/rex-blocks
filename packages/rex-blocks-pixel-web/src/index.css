@@ -3,67 +3,53 @@
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --bg-canvas: #ffffff;
-  --bg-surface: #f7f7f8;
-  --bg-surface-hover: #efeff1;
-  --bg-output: #f3f3f5;
-  --border-hairline: #e2e2e6;
-  --text-primary: #18181b;
+  --bg: #ffffff;
+  --surface: #f7f7f8;
+  --surface-hover: #efeff1;
+  --border: #e2e2e6;
+  --text: #18181b;
   --text-muted: #6b6b76;
   --accent: #2563eb;
   --accent-fg: #ffffff;
-  --danger: #dc2626;
-  --danger-bg: rgba(220, 38, 38, 0.08);
-  --danger-border: rgba(220, 38, 38, 0.28);
   --success: #16a34a;
-  --success-bg: rgba(22, 163, 74, 0.1);
-  --success-border: rgba(22, 163, 74, 0.28);
-  --warning: #d97706;
-  --warning-bg: rgba(217, 119, 6, 0.1);
-  --warning-border: rgba(217, 119, 6, 0.28);
+  --danger: #dc2626;
+  --warn: #d97706;
   --radius-ui: 6px;
 }
 
 .dark {
-  --bg-canvas: #0c0c0e;
-  --bg-surface: #141417;
-  --bg-surface-hover: #1c1c21;
-  --bg-output: #0f0f12;
-  --border-hairline: #26262c;
-  --text-primary: #ececef;
+  --bg: #0c0c0e;
+  --surface: #141417;
+  --surface-hover: #1c1c21;
+  --border: #26262c;
+  --text: #ececef;
   --text-muted: #8b8b96;
   --accent: #3b82f6;
   --accent-fg: #ffffff;
-  --danger: #f87171;
-  --danger-bg: rgba(248, 113, 113, 0.1);
-  --danger-border: rgba(248, 113, 113, 0.28);
   --success: #4ade80;
-  --success-bg: rgba(74, 222, 128, 0.1);
-  --success-border: rgba(74, 222, 128, 0.28);
-  --warning: #fbbf24;
-  --warning-bg: rgba(251, 191, 36, 0.1);
-  --warning-border: rgba(251, 191, 36, 0.28);
+  --danger: #f87171;
+  --warn: #fbbf24;
 }
 
 @theme inline {
-  --color-canvas: var(--bg-canvas);
-  --color-surface: var(--bg-surface);
-  --color-surface-hover: var(--bg-surface-hover);
-  --color-output: var(--bg-output);
-  --color-hairline: var(--border-hairline);
-  --color-foreground: var(--text-primary);
+  --color-canvas: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-hover: var(--surface-hover);
+  --color-output: color-mix(in srgb, var(--bg) 60%, var(--surface));
+  --color-hairline: var(--border);
+  --color-foreground: var(--text);
   --color-muted: var(--text-muted);
   --color-accent: var(--accent);
   --color-accent-fg: var(--accent-fg);
   --color-danger: var(--danger);
-  --color-danger-bg: var(--danger-bg);
-  --color-danger-border: var(--danger-border);
+  --color-danger-bg: color-mix(in srgb, var(--danger) 10%, transparent);
+  --color-danger-border: color-mix(in srgb, var(--danger) 28%, transparent);
   --color-success: var(--success);
-  --color-success-bg: var(--success-bg);
-  --color-success-border: var(--success-border);
-  --color-warning: var(--warning);
-  --color-warning-bg: var(--warning-bg);
-  --color-warning-border: var(--warning-border);
+  --color-success-bg: color-mix(in srgb, var(--success) 10%, transparent);
+  --color-success-border: color-mix(in srgb, var(--success) 28%, transparent);
+  --color-warning: var(--warn);
+  --color-warning-bg: color-mix(in srgb, var(--warn) 10%, transparent);
+  --color-warning-border: color-mix(in srgb, var(--warn) 28%, transparent);
   --radius-ui: var(--radius-ui);
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
@@ -72,15 +58,15 @@
 @layer base {
   * {
     box-sizing: border-box;
-    border-color: var(--border-hairline);
+    border-color: var(--border);
   }
 
   html,
   body {
     margin: 0;
     padding: 0;
-    background-color: var(--bg-canvas);
-    color: var(--text-primary);
+    background-color: var(--bg);
+    color: var(--text);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;

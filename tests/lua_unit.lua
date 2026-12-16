@@ -114,18 +114,28 @@ eq(M.resolve_binary("rex-blocks-pixel", {
 -- pixel_argv and option validation
 local pargv = M.pixel_argv({ bin = "/u/bin/rex-blocks-pixel", ledger = "/l.jsonl", transparent = true }, "S", "B")
 eq(table.concat(pargv, " "), "/u/bin/rex-blocks-pixel open --session S --origin B --ledger /l.jsonl --transparent", "pixel_argv with ledger and transparent")
+local pargv_theme = M.pixel_argv({ bin = "/u/bin/rex-blocks-pixel", transparent = false, theme = "tokyo-night" }, "S", "B")
+eq(table.concat(pargv_theme, " "), "/u/bin/rex-blocks-pixel open --session S --origin B --theme tokyo-night", "pixel_argv forwards non-empty theme")
+local pargv_empty_theme = M.pixel_argv({ transparent = false, theme = "" }, "S", "B")
+eq(table.concat(pargv_empty_theme, " "), "rex-blocks-pixel open --session S --origin B", "pixel_argv omits empty theme")
 local pargv_opaque = M.pixel_argv({ transparent = false }, "S", "B")
 eq(table.concat(pargv_opaque, " "), "rex-blocks-pixel open --session S --origin B", "pixel_argv defaults without transparent")
 
 eq(M.validate_opts({ renderer = "tui", transparent = true }).renderer, "tui", "validate tui")
 eq(M.validate_opts({ renderer = "pixel", transparent = false }).renderer, "pixel", "validate pixel")
 eq(M.validate_opts({ renderer = "auto", transparent = true }).renderer, "auto", "validate auto")
+eq(M.validate_opts({ renderer = "pixel", transparent = true, theme = "nord" }).theme, "nord", "validate string theme")
+eq(M.validate_opts({ renderer = "pixel", transparent = true, theme = nil }).theme, nil, "validate nil theme")
 local bad_r = pcall(M.validate_opts, { renderer = "bogus", transparent = true })
 eq(bad_r, false, "reject invalid renderer")
 local bad_t = pcall(M.validate_opts, { renderer = "tui", transparent = "yes" })
 eq(bad_t, false, "reject non-boolean transparent")
 local bad_b = pcall(M.validate_opts, { renderer = "pixel", transparent = true, bin = "" })
 eq(bad_b, false, "reject empty bin")
+local bad_theme_num = pcall(M.validate_opts, { renderer = "pixel", transparent = true, theme = 123 })
+eq(bad_theme_num, false, "reject numeric theme")
+local bad_theme_bool = pcall(M.validate_opts, { renderer = "pixel", transparent = true, theme = true })
+eq(bad_theme_bool, false, "reject boolean theme")
 
 -- placement and panel_bounds validation + resolve_placement
 eq(M.validate_opts({ renderer = "tui", transparent = true, placement = "auto" }).placement, "auto", "validate placement auto")

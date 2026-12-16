@@ -2,44 +2,46 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
-  MonitorIcon,
-  MoonIcon,
+  PaletteIcon,
   SearchIcon,
-  SunIcon,
   TerminalSquareIcon,
   XIcon,
 } from "lucide-react";
 import { filterBlocks, resolveAuthToken } from "../blocks-state";
+import {
+  applyTheme,
+  parseThemeParams,
+  THEME_PRESET_LIST,
+  type ThemePresetId,
+} from "../lib/theme";
 import { cn } from "../lib/utils";
 import type { BlocksSnapshot, FilterMode } from "../types";
 import { BlockCard } from "./BlockCard";
 
-type ThemeMode = "system" | "light" | "dark";
-
-function useThemeMode() {
-  const [mode, setMode] = useState<ThemeMode>("system");
+function useBlocksTheme() {
+  const [initialParams] = useState(() => parseThemeParams());
+  const [preset, setPreset] = useState<ThemePresetId>(
+    initialParams.themePreset ?? "auto",
+  );
 
   useEffect(() => {
-    const root = document.documentElement;
     const media = window.matchMedia("(prefers-color-scheme: dark)");
-
-    const apply = () => {
-      const isDark = mode === "dark" || (mode === "system" && media.matches);
-      root.classList.toggle("dark", isDark);
+    const sync = () => {
+      applyTheme(preset, initialParams.terminalTheme, {
+        systemDark: media.matches,
+      });
     };
 
-    apply();
-    media.addEventListener("change", apply);
-    return () => media.removeEventListener("change", apply);
-  }, [mode]);
+    sync();
+    media.addEventListener("change", sync);
+    return () => media.removeEventListener("change", sync);
+  }, [preset, initialParams.terminalTheme]);
 
-  const cycle = () => {
-    setMode((prev) =>
-      prev === "system" ? "light" : prev === "light" ? "dark" : "system",
-    );
+  return {
+    preset,
+    setPreset,
+    hasTerminalTheme: initialParams.terminalTheme !== null,
   };
-
-  return { mode, cycle };
 }
 
 const FILTER_OPTIONS: { id: FilterMode; label: string }[] = [
@@ -50,7 +52,7 @@ const FILTER_OPTIONS: { id: FilterMode; label: string }[] = [
 ];
 
 export function BlocksApp() {
-  const { mode: themeMode, cycle: cycleTheme } = useThemeMode();
+  const { preset: themePreset, setPreset: setThemePreset, hasTerminalTheme } = useBlocksTheme();
   const [snapshot, setSnapshot] = useState<BlocksSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterMode>("all");
@@ -122,9 +124,6 @@ export function BlocksApp() {
     });
   };
 
-  const ThemeIcon =
-    themeMode === "dark" ? MoonIcon : themeMode === "light" ? SunIcon : MonitorIcon;
-
   return (
     <div className="min-h-screen flex flex-col bg-canvas text-foreground">
       <header className="sticky top-0 z-20 bg-canvas border-b border-hairline px-2.5 py-2 sm:px-3.5 flex flex-col gap-2">
@@ -165,15 +164,21 @@ export function BlocksApp() {
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={cycleTheme}
-              title={`Theme: ${themeMode}`}
-              aria-label={`Theme: ${themeMode}`}
-              className="inline-flex items-center justify-center rounded-ui border border-hairline bg-surface hover:bg-surface-hover p-1.5 text-foreground transition-colors cursor-pointer"
-            >
-              <ThemeIcon className="size-3.5" />
-            </button>
+            <label className="inline-flex items-center gap-1 rounded-ui border border-hairline bg-surface hover:bg-surface-hover px-1.5 py-1 text-[11px] font-medium text-foreground transition-colors">
+              <PaletteIcon className="size-3.5 text-muted shrink-0" />
+              <select
+                aria-label="Theme"
+                value={themePreset}
+                onChange={(e) => setThemePreset(e.target.value as ThemePresetId)}
+                className="bg-transparent text-[11px] font-medium text-foreground outline-none cursor-pointer pr-0.5"
+              >
+                {THEME_PRESET_LIST.map((p) => (
+                  <option key={p.id} value={p.id} className="bg-surface text-foreground">
+                    {p.id === "auto" && hasTerminalTheme ? "Auto (Terminal)" : p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
           </div>
         </div>
 

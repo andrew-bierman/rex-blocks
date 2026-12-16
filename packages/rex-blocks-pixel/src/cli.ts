@@ -11,8 +11,8 @@ const VERSION = "0.1.0";
 const HELP_TEXT = `rex-blocks-pixel v${VERSION}
 
 Usage:
-  rex-blocks-pixel open --session <id> --origin <block> [--ledger <path>] [--transparent]
-  rex-blocks-pixel serve --session <id> --origin <block> [--ledger <path>] [--port <n>]
+  rex-blocks-pixel open --session <id> --origin <block> [--ledger <path>] [--transparent] [--theme <name>]
+  rex-blocks-pixel serve --session <id> --origin <block> [--ledger <path>] [--port <n>] [--theme <name>]
   rex-blocks-pixel setup
   rex-blocks-pixel --help | --version
 
@@ -26,6 +26,7 @@ Options:
   --origin <block>   Rex origin block ID
   --ledger <path>    Ledger directory or JSONL file (default: $REX_LEDGER_DIR or ~/.local/share/rex-ledger)
   --transparent      Enable transparent PixelGUI WebView window
+  --theme <name>     Theme preset name (e.g. auto, dark, light, tokyo-night)
   --port <n>         Port for "serve" mode (default: 0 / ephemeral)
   -h, --help         Show this help message
   -v, --version      Show version
@@ -37,6 +38,7 @@ export interface ParsedArgs {
   origin?: string;
   ledger?: string;
   transparent: boolean;
+  theme?: string;
   port: number;
 }
 
@@ -60,6 +62,7 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
   let origin: string | undefined;
   let ledger: string | undefined;
   let transparent = false;
+  let theme: string | undefined;
   let port = 0;
 
   for (let i = 1; i < argv.length; i += 1) {
@@ -75,6 +78,9 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
       ledger = argv[++i];
     } else if (arg === "--transparent") {
       transparent = true;
+    } else if (arg === "--theme") {
+      if (i + 1 >= argv.length) throw new Error("--theme requires a theme name.");
+      theme = argv[++i];
     } else if (arg === "--port") {
       if (i + 1 >= argv.length) throw new Error("--port requires a port number.");
       const parsed = Number(argv[++i]);
@@ -94,7 +100,7 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
     throw new Error(`Missing --origin <block> for "${cmd}".`);
   }
 
-  return { command: cmd, session, origin, ledger, transparent, port };
+  return { command: cmd, session, origin, ledger, transparent, theme, port };
 }
 
 function findDirUpwards(startDir: string, predicate: (dir: string) => boolean): string | null {
@@ -294,7 +300,7 @@ export function resolvePixelBinPath(pixelPkgDir: string): string | null {
   return fs.existsSync(binPath) ? binPath : null;
 }
 
-async function runPixelHost(bridgeUrl: string, transparent: boolean): Promise<number> {
+async function runPixelHost(bridgeUrl: string, transparent: boolean, theme?: string): Promise<number> {
   const pixelPkgDir = findPixelPackageDir();
   const entry = resolvePixelAppEntry();
 
@@ -302,10 +308,13 @@ async function runPixelHost(bridgeUrl: string, transparent: boolean): Promise<nu
     ...process.env,
     REX_BLOCKS_URL: bridgeUrl,
     REX_BLOCKS_TRANSPARENT: transparent ? "1" : "0",
+    ...(theme ? { REX_BLOCKS_THEME: theme } : {}),
   };
   delete env.ELECTRON_RUN_AS_NODE;
 
-  const extraArgs = transparent ? ["--transparent"] : [];
+  const extraArgs: string[] = [];
+  if (transparent) extraArgs.push("--transparent");
+  if (theme) extraArgs.push("--theme", theme);
   const pixelBin = resolvePixelBinPath(pixelPkgDir);
   const jsRuntime = findJsRuntime();
 
@@ -431,7 +440,7 @@ async function main(): Promise<number> {
   }
 
   try {
-    return await runPixelHost(server.url, parsed.transparent);
+    return await runPixelHost(server.url, parsed.transparent, parsed.theme);
   } finally {
     shutdown();
   }
