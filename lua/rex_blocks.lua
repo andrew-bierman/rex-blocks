@@ -72,6 +72,9 @@ function M.resolve_binary(bin, env)
   end
 
   local fallbacks = {}
+  if type(env.prefix) == "string" and env.prefix ~= "" then
+    fallbacks[#fallbacks + 1] = env.prefix .. "/bin/" .. expanded
+  end
   if home and home ~= "" then
     fallbacks[#fallbacks + 1] = home .. "/.local/bin/" .. expanded
     fallbacks[#fallbacks + 1] = home .. "/.cargo/bin/" .. expanded
@@ -150,9 +153,10 @@ function M.pick_failed(reason)
   return reason ~= nil and reason ~= "cancelled"
 end
 
-function M.setup(user)
+function M.setup(user, ctx)
   local opts = merge(defaults, user)
-  opts.binary = M.resolve_binary(opts.binary)
+  local prefix = type(ctx) == "table" and (ctx.prefix or ctx.plugin_dir) or nil
+  opts.binary = M.resolve_binary(opts.binary, { prefix = prefix })
 
   -- [actions] name: lowercase letters, digits, underscores. args: a trailing ? marks optional.
   -- [lua-ref] rex.action{...}
