@@ -10,7 +10,39 @@ Rex draws its own panes and plugins cannot draw into them. To browse a pane's co
 
 ## Install
 
-Use Linux with Rex 0.1.0-preview.22 (API revision 19), Git, and [mise](https://mise.jdx.dev) for the pinned Rust toolchain. Install [rex-ledger](https://github.com/andrew-bierman/rex-ledger) and enable its shell hook to record the commands you want to browse. Add `~/.local/bin` to your `PATH` to run the installed sidecar from a shell.
+Use Linux with Rex `>= 0.1.0-preview.22` (API revision `>= 19`; Amber's CLI requires Rex API revision `>= 18`), Git, and [mise](https://mise.jdx.dev) for the pinned Rust toolchain. Install [rex-ledger](https://github.com/andrew-bierman/rex-ledger) and enable its shell hook to record the commands you want to browse.
+
+Install with [Amber](https://github.com/andrew-bierman/amber) (recommended):
+
+```sh
+amber install andrew-bierman/rex-blocks
+```
+
+Add the plugin spec to `~/.config/rex/init.lua` (specify `main = "rex_blocks"` because the Lua module name differs from the repository name, and `build` so Amber installs the Rust sidecar into `$AMBER_PREFIX`):
+
+```lua
+local amber = require("amber")
+
+amber.setup({
+  plugins = {
+    {
+      "andrew-bierman/rex-blocks",
+      main = "rex_blocks",
+      -- version = "^0.2.0",
+      build = 'cargo build --release --locked && mkdir -p "$AMBER_PREFIX/bin" && cp target/release/rex-blocks "$AMBER_PREFIX/bin/rex-blocks"',
+      opts = {
+        ledger = "~/.local/share/rex-ledger",
+        bind   = "ctrl+b>B",   -- optional
+      },
+    },
+  },
+})
+```
+
+<details>
+<summary>Alternative: install.sh</summary>
+
+Add `~/.local/bin` to your `PATH` to run the installed sidecar from a shell.
 
 One command clones the latest release into `~/.config/rex/plugins/rex-blocks`, builds and installs the sidecar with mise (skipped, with the commands printed, when mise is missing), warns if rex-ledger or `~/.local/bin` on `PATH` is missing, and prints the `init.lua` snippet. It does not edit `init.lua`.
 
@@ -19,6 +51,8 @@ curl -fsSL https://raw.githubusercontent.com/andrew-bierman/rex-blocks/main/inst
 ```
 
 The repository is private, so this one-liner has not been verified end to end; from a clone, run `bash install.sh`. Re-running updates the plugin. Pin a version with `REF=v0.1.0 bash install.sh`, skip the Rust build with `NO_BUILD=1`, and use another Rex config directory with `REX_CONFIG_DIR=...`.
+
+</details>
 
 <details>
 <summary>Manual install</summary>
