@@ -10,6 +10,12 @@ import {
   parseCliArgs,
   resolvePixelBinPath,
 } from "../src/cli";
+import {
+  buildTerminalThemePayload,
+  buildWebViewSrc,
+  parsePixelAppConfig,
+} from "../src/pixel-config";
+import { makeTheme } from "../node_modules/@zenbu-labs/pixel/dist/theme";
 
 const BINARY_PATH = path.resolve(import.meta.dir, "../dist/rex-blocks-pixel");
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
@@ -88,9 +94,18 @@ describe("compiled dist/rex-blocks-pixel binary", () => {
 
   test("parseCliArgs and findPixelPackageDir respect PIXEL_PACKAGE_DIR and XDG_DATA_HOME", () => {
     expect(parseCliArgs(["setup"]).command).toBe("setup");
-    const openArgs = parseCliArgs(["open", "--session", "S", "--origin", "B", "--transparent"]);
+    const openArgs = parseCliArgs(["open", "--session", "S", "--origin", "B", "--transparent", "--theme", "tokyo-night"]);
     expect(openArgs.command).toBe("open");
     expect(openArgs.transparent).toBe(true);
+    expect(openArgs.theme).toBe("tokyo-night");
+
+    const serveArgs = parseCliArgs(["serve", "--session", "S", "--origin", "B", "--theme", "nord"]);
+    expect(serveArgs.command).toBe("serve");
+    expect(serveArgs.theme).toBe("nord");
+
+    expect(() => parseCliArgs(["open", "--session", "S", "--origin", "B", "--theme"])).toThrow(
+      "--theme requires a theme name.",
+    );
 
     const prevPkgDir = process.env.PIXEL_PACKAGE_DIR;
     const prevXdg = process.env.XDG_DATA_HOME;
@@ -190,5 +205,61 @@ describe("compiled dist/rex-blocks-pixel binary", () => {
       if (prevPath !== undefined) process.env.PATH = prevPath;
       else delete process.env.PATH;
     }
+  });
+
+  test("parsePixelAppConfig and buildWebViewSrc encode terminalTheme and themePreset", () => {
+    const cfg = parsePixelAppConfig(
+      ["--url", "http://127.0.0.1:1234/?token=abc", "--transparent", "--theme", "tokyo-night"],
+      {},
+    );
+    expect(cfg.bridgeUrl).toBe("http://127.0.0.1:1234/?token=abc");
+    expect(cfg.transparent).toBe(true);
+    expect(cfg.theme).toBe("tokyo-night");
+
+    const envCfg = parsePixelAppConfig([], {
+      REX_BLOCKS_URL: "http://127.0.0.1:1234/?token=abc",
+      REX_BLOCKS_THEME: "nord",
+    });
+    expect(envCfg.theme).toBe("nord");
+
+    const colors = {
+      background: [26, 27, 38, 255] as [number, number, number, number],
+      foreground: [192, 202, 245, 255] as [number, number, number, number],
+      palette: {
+        1: [247, 118, 142, 255],
+        2: [158, 206, 106, 255],
+        3: [224, 175, 104, 255],
+        4: [122, 162, 247, 255],
+        9: [247, 118, 142, 255],
+        10: [158, 206, 106, 255],
+        11: [224, 175, 104, 255],
+        12: [122, 162, 247, 255],
+      } as Record<number, [number, number, number, number]>,
+    };
+
+    const payload = buildTerminalThemePayload(makeTheme(colors as Parameters<typeof makeTheme>[0]));
+    expect(payload.bg).toBe("#1a1b26");
+    expect(payload.text).toBe("#c0caf5");
+    expect(payload.accent).toBe("#7aa2f7");
+    expect(payload.success).toBe("#9ece6a");
+    expect(payload.danger).toBe("#f7768e");
+    expect(payload.warn).toBe("#e0af68");
+    expect(payload.isDark).toBe(true);
+
+    const src = buildWebViewSrc(
+      cfg.bridgeUrl,
+      makeTheme(colors as Parameters<typeof makeTheme>[0]),
+      cfg.theme,
+    );
+    const parsedUrl = new URL(src);
+    expect(parsedUrl.searchParams.get("token")).toBe("abc");
+    expect(parsedUrl.searchParams.get("themePreset")).toBe("tokyo-night");
+    const encodedTheme = parsedUrl.searchParams.get("terminalTheme");
+    expect(encodedTheme).toBeTruthy();
+    const decoded = JSON.parse(Buffer.from(encodedTheme!, "base64url").toString("utf8"));
+    expect(decoded).toEqual(payload);
+
+    const srcNoColors = buildWebViewSrc(cfg.bridgeUrl, undefined, undefined);
+    expect(srcNoColors).toBe("http://127.0.0.1:1234/?token=abc");
   });
 });

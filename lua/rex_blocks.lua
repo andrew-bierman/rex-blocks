@@ -25,6 +25,7 @@ local defaults = {
   placement = "auto",      -- "auto" | "panel" | "split"
   panel_bounds = { 0.12, 0.08, 0.76, 0.84 }, -- floating layer bounds { x, y, w, h }
   transparent = true,      -- pass --transparent to PixelGUI
+  theme = nil,             -- optional PixelGUI theme preset (e.g. "auto", "tokyo-night")
   ledger = nil,            -- ledger dir or JSONL file; nil = sidecar default
   direction = "horizontal",
   side = "after",
@@ -136,6 +137,10 @@ function M.pixel_argv(opts, session, origin)
   if opts.transparent then
     argv[#argv + 1] = "--transparent"
   end
+  if opts.theme and opts.theme ~= "" then
+    argv[#argv + 1] = "--theme"
+    argv[#argv + 1] = opts.theme
+  end
   return argv
 end
 
@@ -164,6 +169,9 @@ function M.validate_opts(opts)
   end
   if opts.bin ~= nil and (type(opts.bin) ~= "string" or opts.bin == "") then
     error("rex_blocks: bin must be a non-empty string or nil", 0)
+  end
+  if opts.theme ~= nil and type(opts.theme) ~= "string" then
+    error("rex_blocks: theme must be a string or nil", 0)
   end
   return opts
 end
@@ -242,7 +250,7 @@ function M.setup(user, ctx)
     description = "Open the rex-blocks sidecar in a split next to this pane.",
     category = "Blocks",
     keywords = "blocks warp commands history ledger",
-    args = { block = "string?", binary = "string?", bin = "string?", renderer = "string?", placement = "string?", ledger = "string?", focus = "boolean?" },
+    args = { block = "string?", binary = "string?", bin = "string?", renderer = "string?", placement = "string?", theme = "string?", ledger = "string?", focus = "boolean?" },
     run = function(ctx, args)
       -- [actions] ctx.block_id is the action's block, ctx.session_id its session.
       local origin = args.block or ctx.block_id
@@ -252,6 +260,7 @@ function M.setup(user, ctx)
         renderer = args.renderer or opts.renderer,
         placement = args.placement or opts.placement,
         bin = args.bin or opts.bin,
+        theme = args.theme or opts.theme,
         ledger = args.ledger or opts.ledger,
       }))
       local use_pixel = false
