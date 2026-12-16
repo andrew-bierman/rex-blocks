@@ -1,5 +1,6 @@
 //! Drawing. Reads state from [`App`]; owns no state of its own.
 
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::{
@@ -16,6 +17,8 @@ use crate::ledger::{Actor, Entry};
 pub struct View<'a> {
     pub origin: &'a str,
     pub tail_note: &'a str,
+    pub ledger_path: &'a Path,
+    pub ledger_exists: bool,
 }
 
 const PREVIEW_LINES: usize = 2;
@@ -35,7 +38,7 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &View) {
     };
     match shown {
         Mode::Detail => detail(f, app, body),
-        _ => list(f, app, body),
+        _ => list(f, app, body, view),
     }
     f.render_widget(footer(app), foot);
 }
@@ -72,17 +75,29 @@ fn header<'a>(app: &mut App, view: &View) -> Paragraph<'a> {
     Paragraph::new(Line::from(spans))
 }
 
-fn list(f: &mut Frame, app: &mut App, area: Rect) {
+pub fn empty_message(app: &App, ledger_path: &Path, ledger_exists: bool) -> String {
+    if app.entries.is_empty() && app.skipped > 0 {
+        "No readable commands for this pane. The ledger has lines this version cannot read (see header).".into()
+    } else if app.entries.is_empty() && !ledger_exists {
+        format!(
+            "No ledger found at {}.\n\nInstall and enable the rex-ledger shell hook (or pass --ledger PATH) so commands are recorded.\nWaiting for the ledger... Press q to close.",
+            ledger_path.display()
+        )
+    } else if app.entries.is_empty() {
+        "No commands recorded for this pane yet.\nRun a command in the origin pane, or press q to close.".into()
+    } else {
+        "No blocks match the current filters.".into()
+    }
+}
+
+fn list(f: &mut Frame, app: &mut App, area: Rect, view: &View) {
     let vis = app.visible();
     if vis.is_empty() {
-        let msg = if app.entries.is_empty() && app.skipped > 0 {
-            "No readable commands for this pane. The ledger has lines this version cannot read (see header)."
-        } else if app.entries.is_empty() {
-            "No commands recorded for this pane yet. Waiting for the ledger..."
-        } else {
-            "No blocks match the current filters."
-        };
-        f.render_widget(Paragraph::new(msg).dark_gray(), area);
+        let msg = empty_message(app, view.ledger_path, view.ledger_exists);
+        f.render_widget(
+            Paragraph::new(msg).dark_gray().wrap(Wrap { trim: true }),
+            area,
+        );
         return;
     }
     let now = now_secs();
@@ -253,5 +268,22 @@ mod tests {
     #[test]
     fn short_id_uses_tail_of_uuid() {
         assert_eq!(short("block:01a20c08-8af6"), "01a20c08");
+    }
+
+    #[test]
+    fn empty_message_distinguishes_missing_ledger_empty_pane_and_skipped() {
+        let p = Path::new("/tmp/missing-rex-ledger");
+        let mut app = App::new(Default::default());
+        let missing = empty_message(&app, p, false);
+        assert!(missing.contains("No ledger found at /tmp/missing-rex-ledger"));
+        assert!(missing.contains("Press q to close"));
+
+        let empty_existing = empty_message(&app, p, true);
+        assert!(empty_existing.contains("No commands recorded for this pane yet"));
+        assert!(empty_existing.contains("press q to close"));
+
+        app.skipped = 2;
+        let unreadable = empty_message(&app, p, true);
+        assert!(unreadable.contains("No readable commands for this pane"));
     }
 }

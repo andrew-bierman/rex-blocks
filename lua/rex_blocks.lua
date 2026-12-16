@@ -67,17 +67,34 @@ function M.resolve_binary(bin, env)
   local path_env = env.path
   if path_env == nil then path_env = os.getenv("PATH") or "" end
   for dir in path_env:gmatch("[^:]+") do
-    local candidate = dir .. "/" .. expanded
+    local candidate = dir:gsub("/+$", "") .. "/" .. expanded
     if exists(candidate) then return candidate end
   end
 
+  local amber_prefix = env.amber_prefix
+  if amber_prefix == nil then amber_prefix = os.getenv("AMBER_PREFIX") end
+  local xdg_data_home = env.xdg_data_home
+  if xdg_data_home == nil then xdg_data_home = os.getenv("XDG_DATA_HOME") end
+
   local fallbacks = {}
-  if type(env.prefix) == "string" and env.prefix ~= "" then
-    fallbacks[#fallbacks + 1] = env.prefix .. "/bin/" .. expanded
+  local function add_prefix(p)
+    if type(p) == "string" and p ~= "" then
+      local clean = expand_home(p, home):gsub("/+$", "")
+      fallbacks[#fallbacks + 1] = clean .. "/bin/" .. expanded
+    end
+  end
+
+  add_prefix(env.prefix)
+  add_prefix(amber_prefix)
+  if type(xdg_data_home) == "string" and xdg_data_home ~= "" then
+    local clean_xdg = expand_home(xdg_data_home, home):gsub("/+$", "")
+    fallbacks[#fallbacks + 1] = clean_xdg .. "/rex/plugins/.amber/bin/" .. expanded
   end
   if home and home ~= "" then
-    fallbacks[#fallbacks + 1] = home .. "/.local/bin/" .. expanded
-    fallbacks[#fallbacks + 1] = home .. "/.cargo/bin/" .. expanded
+    local clean_home = home:gsub("/+$", "")
+    fallbacks[#fallbacks + 1] = clean_home .. "/.local/share/rex/plugins/.amber/bin/" .. expanded
+    fallbacks[#fallbacks + 1] = clean_home .. "/.local/bin/" .. expanded
+    fallbacks[#fallbacks + 1] = clean_home .. "/.cargo/bin/" .. expanded
   end
   fallbacks[#fallbacks + 1] = "/opt/homebrew/bin/" .. expanded
   fallbacks[#fallbacks + 1] = "/usr/local/bin/" .. expanded
@@ -173,7 +190,7 @@ function M.setup(user, ctx)
       if origin == nil then error("blocks_open: no origin block; pass block=ID", 0) end
       if ctx.session_id == nil then error("blocks_open: no session in ctx", 0) end
       local o = merge(opts, {})
-      o.binary = M.resolve_binary(args.binary or opts.binary)
+      o.binary = M.resolve_binary(args.binary or opts.binary, { prefix = prefix })
       o.ledger = args.ledger or opts.ledger
       local probe, perr = rex.exec({ o.binary, "--version" }, { timeout = 3 })
       if probe == nil or not probe.ok then
@@ -208,10 +225,12 @@ function M.setup(user, ctx)
       local origin = args.block or ctx.block_id
       if origin == nil then error("blocks_pick: no origin block; pass block=ID", 0) end
       if ctx.session_id == nil then error("blocks_pick: no session in ctx", 0) end
+      local o = merge(opts, {})
+      o.binary = M.resolve_binary(opts.binary, { prefix = prefix })
       -- [scripts] rex.exec runs a program with no shell and returns { ok, code, stdout, stderr }.
-      local r, xerr = rex.exec(M.list_argv(opts, ctx.session_id, origin, args), { timeout = 10 })
-      if r == nil then error("blocks_pick: cannot run " .. tostring(opts.binary) .. ": " .. tostring(xerr), 0) end
-      if not r.ok then error("blocks_pick: " .. tostring(opts.binary) .. " failed: " .. tostring(r.stderr), 0) end
+      local r, xerr = rex.exec(M.list_argv(o, ctx.session_id, origin, args), { timeout = 10 })
+      if r == nil then error("blocks_pick: cannot run " .. tostring(o.binary) .. ": " .. tostring(xerr), 0) end
+      if not r.ok then error("blocks_pick: " .. tostring(o.binary) .. " failed: " .. tostring(r.stderr), 0) end
       local lines = {}
       for line in r.stdout:gmatch("[^\n]+") do lines[#lines + 1] = line end
       local items, cmds = M.pick_items(lines, opts.pick_limit)
@@ -231,8 +250,8 @@ function M.setup(user, ctx)
       end
       -- Typing goes through `rex-blocks --type-command`, which refuses when a program
       -- is running, clears the line, and reads it back before leaving it unexecuted.
-      local t, terr = rex.exec(M.type_argv(opts, ctx.session_id, origin, cmds[id]), { timeout = 10 })
-      if t == nil then error("blocks_pick: cannot run " .. tostring(opts.binary) .. ": " .. tostring(terr), 0) end
+      local t, terr = rex.exec(M.type_argv(o, ctx.session_id, origin, cmds[id]), { timeout = 10 })
+      if t == nil then error("blocks_pick: cannot run " .. tostring(o.binary) .. ": " .. tostring(terr), 0) end
       if not t.ok then error("blocks_pick: " .. tostring(t.stderr), 0) end
       return { typed = cmds[id] }
     end,
