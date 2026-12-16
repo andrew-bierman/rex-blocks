@@ -217,6 +217,8 @@ fn run(
                 &ui::View {
                     origin: &args.origin,
                     tail_note: &tail_note,
+                    ledger_path: &ledger_path,
+                    ledger_exists: ledger_path.exists(),
                 },
             )
         })?;

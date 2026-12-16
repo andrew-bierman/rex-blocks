@@ -48,13 +48,45 @@ eq(table.concat(M.type_argv({ binary = "b" }, "S", "B", "ls -l"), "|"), "b|--typ
 local argv = M.argv({ binary = "/b/rex-blocks", ledger = "/l.jsonl", capture_format = "vt", wl_copy = true }, "S", "B")
 eq(table.concat(argv, " "), "/b/rex-blocks --session S --origin B --ledger /l.jsonl --capture-format vt --wl-copy", "argv")
 
--- Minimal-PATH binary resolution: bare name falls back to $HOME/.local/bin/<bin>.
+-- Minimal-PATH binary resolution: bare name falls back to Amber and standard bin dirs.
 local resolved = M.resolve_binary("rex-blocks", {
   home = "/u/home",
   path = "/usr/bin:/bin",
+  amber_prefix = "",
+  xdg_data_home = "",
   exists = function(p) return p == "/u/home/.local/bin/rex-blocks" end,
 })
 eq(resolved, "/u/home/.local/bin/rex-blocks", "resolve bare binary under minimal PATH")
+eq(M.resolve_binary("rex-blocks", {
+  home = "/u/home",
+  path = "/usr/bin:/bin",
+  amber_prefix = "/u/amber",
+  xdg_data_home = "",
+  exists = function(p) return p == "/u/amber/bin/rex-blocks" end,
+}), "/u/amber/bin/rex-blocks", "resolve $AMBER_PREFIX/bin/rex-blocks")
+eq(M.resolve_binary("rex-blocks", {
+  home = "/u/home",
+  path = "/usr/bin:/bin",
+  amber_prefix = "",
+  xdg_data_home = "",
+  exists = function(p) return p == "/u/home/.local/share/rex/plugins/.amber/bin/rex-blocks" end,
+}), "/u/home/.local/share/rex/plugins/.amber/bin/rex-blocks", "resolve ~/.local/share/rex/plugins/.amber/bin/rex-blocks")
+eq(M.resolve_binary("rex-blocks", {
+  home = "/u/home",
+  path = "/usr/bin:/bin",
+  amber_prefix = "",
+  xdg_data_home = "/u/xdg",
+  exists = function(p) return p == "/u/xdg/rex/plugins/.amber/bin/rex-blocks" end,
+}), "/u/xdg/rex/plugins/.amber/bin/rex-blocks", "resolve $XDG_DATA_HOME/rex/plugins/.amber/bin/rex-blocks")
+eq(M.resolve_binary("rex-blocks", {
+  home = "/u/home",
+  path = "/usr/bin:/bin",
+  prefix = "/u/ctx/",
+  amber_prefix = "/u/amber/",
+  exists = function(p)
+    return p == "/u/ctx/bin/rex-blocks" or p == "/u/amber/bin/rex-blocks"
+  end,
+}), "/u/ctx/bin/rex-blocks", "ctx.prefix takes precedence over AMBER_PREFIX and strips trailing slash")
 eq(M.resolve_binary("~/.local/bin/rex-blocks", { home = "/u/home" }), "/u/home/.local/bin/rex-blocks", "expand tilde binary")
 eq(M.resolve_binary("/opt/bin/rex-blocks", { home = "/u/home" }), "/opt/bin/rex-blocks", "keep absolute binary")
 

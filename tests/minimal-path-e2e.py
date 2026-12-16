@@ -142,6 +142,24 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
             assert pick_empty == {"count": 0}, f"unexpected empty blocks_pick: {pick_empty}"
             print("PASS 1/8: blocks_pick (missing ledger, minimal PATH) -> count=0")
 
+            # 1b. blocks_open with no ledger directory yet renders a helpful message and closes cleanly.
+            opened_empty = json.loads(
+                rex_cmd("do", "blocks_open", "-s", sid, "-b", bid, "--json").stdout
+            )
+            empty_split_bid = opened_empty["block_id"]
+            assert empty_split_bid, f"unexpected empty blocks_open: {opened_empty}"
+            time.sleep(0.8)
+            empty_cap = rex_cmd("capture", "-s", sid, "-b", empty_split_bid, "--trim").stdout
+            assert "No ledger found at" in empty_cap, (
+                f"blocks_open did not show missing-ledger guidance:\n{empty_cap}"
+            )
+            assert "Press q to close" in empty_cap, (
+                f"blocks_open missing-ledger view did not mention q to close:\n{empty_cap}"
+            )
+            rex_cmd("send", "-s", sid, "-b", empty_split_bid, "q")
+            time.sleep(0.4)
+            print("PASS 1b/8: blocks_open (missing ledger, minimal PATH) -> helpful guidance & clean close")
+
             # 2. blocks_pick with seeded XDG ledger (~/.local/share/rex-ledger/commands/...).
             ledger_dir = root / ".local/share/rex-ledger/commands"
             ledger_dir.mkdir(parents=True)
@@ -282,6 +300,101 @@ def run_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
                     os.killpg(server.pid, signal.SIGKILL)
 
 
+def run_amber_bin_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
+    """Verify ~/.local/share/rex/plugins/.amber/bin/rex-blocks resolves under PATH=/usr/bin:/bin."""
+    scratch_base = Path(os.environ.get("TMPDIR") or (Path.home() / ".cache/rex-sidecar-e2e"))
+    scratch_base.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="rb-amber-e2e-", dir=scratch_base) as tmp:
+        root = Path(tmp)
+        sock = root / "rex.sock"
+        endpoint = f"unix://{sock}"
+        state_dir = root / "state"
+        state_dir.mkdir()
+        amber_bin = root / ".local/share/rex/plugins/.amber/bin"
+        amber_bin.mkdir(parents=True)
+        os.symlink(sidecar_bin, amber_bin / "rex-blocks")
+
+        init_lua = root / "init.lua"
+        init_lua.write_text(
+            f'package.path = "{repo_root}/lua/?.lua;" .. package.path\n'
+            'require("rex_blocks").setup{}\n'
+        )
+        min_env = {
+            "HOME": str(root),
+            "TMPDIR": str(root),
+            "USER": os.environ.get("USER", "user"),
+            "PATH": "/usr/bin:/bin",
+        }
+        log_path = root / "server.log"
+        server = subprocess.Popen(
+            [
+                rex_bin,
+                "--autostart=false",
+                "server",
+                "run",
+                "--listen",
+                endpoint,
+                "--state-dir",
+                str(state_dir),
+                "--restore=false",
+                "--config",
+                str(init_lua),
+                "--log-level",
+                "warn",
+            ],
+            env=min_env,
+            stdin=subprocess.DEVNULL,
+            stdout=log_path.open("w"),
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 8
+            while not sock.is_socket():
+                if server.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError(f"amber server failed to start:\n{log_path.read_text()}")
+                time.sleep(0.05)
+
+            def rex_cmd(*args):
+                return subprocess.run(
+                    [rex_bin, "-S", endpoint, "--autostart=false", "--timeout=10s", *args],
+                    env=min_env,
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                    timeout=15,
+                )
+
+            new_res = json.loads(
+                rex_cmd("new", "amber-e2e", "--shell=none", "--json", "--", "/bin/sh").stdout
+            )
+            sid = new_res["session_id"]
+            bid = new_res["initial_windows"][0]["block_ids"][0]
+            pick_res = json.loads(rex_cmd("do", "blocks_pick", "-s", sid, "-b", bid, "--json").stdout)
+            assert pick_res == {"count": 0}, f"unexpected amber blocks_pick: {pick_res}"
+            print("PASS 9/9: blocks_pick (~/.local/share/rex/plugins/.amber/bin, minimal PATH) -> count=0")
+            rex_cmd("kill", sid)
+        finally:
+            try:
+                subprocess.run(
+                    [rex_bin, "-S", endpoint, "--autostart=false", "server", "stop"],
+                    env=min_env,
+                    capture_output=True,
+                    timeout=5,
+                )
+            except Exception:
+                pass
+            if server.poll() is None:
+                os.killpg(server.pid, signal.SIGTERM)
+                try:
+                    server.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    os.killpg(server.pid, signal.SIGKILL)
+
+
 if __name__ == "__main__":
     repo_root = Path(__file__).resolve().parent.parent
-    run_test(repo_root, find_rex(), find_sidecar(repo_root))
+    rex_bin = find_rex()
+    sidecar_bin = find_sidecar(repo_root)
+    run_test(repo_root, rex_bin, sidecar_bin)
+    run_amber_bin_test(repo_root, rex_bin, sidecar_bin)
