@@ -7,12 +7,10 @@ import {
   ClockIcon,
   CopyIcon,
   FolderIcon,
-  TerminalIcon,
   UserIcon,
 } from "lucide-react";
 import { formatDuration, formatTimestamp } from "../blocks-state";
-import { cn } from "../lib/glass-cn";
-import { glassVariants } from "../lib/glass-variants";
+import { cn } from "../lib/utils";
 import type { BlockEntry } from "../types";
 
 interface BlockCardProps {
@@ -24,21 +22,21 @@ interface BlockCardProps {
 function ExitPill({ exit }: { exit: number | null }) {
   if (exit === null) {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-300">
-        <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />
-        running
+      <span className="inline-flex items-center gap-1 rounded-[4px] border border-warning-border bg-warning-bg px-1.5 py-0.5 text-[10.5px] font-mono font-medium text-warning">
+        <span className="size-1.5 rounded-full bg-warning animate-pulse" />
+        run
       </span>
     );
   }
   if (exit === 0) {
     return (
-      <span className="inline-flex items-center rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 tabular-nums">
+      <span className="inline-flex items-center rounded-[4px] border border-success-border bg-success-bg px-1.5 py-0.5 text-[10.5px] font-mono font-medium text-success tabular-nums">
         0
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center rounded-full border border-red-500/35 bg-red-500/15 px-2 py-0.5 text-[11px] font-medium text-red-700 dark:text-red-300 tabular-nums">
+    <span className="inline-flex items-center rounded-[4px] border border-danger-border bg-danger-bg px-1.5 py-0.5 text-[10.5px] font-mono font-medium text-danger tabular-nums">
       exit {exit}
     </span>
   );
@@ -71,12 +69,8 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
   return (
     <article
       className={cn(
-        glassVariants({
-          variant: "material",
-          intensity: "regular",
-          tint: failed ? "destructive" : "none",
-        }),
-        "rounded-surface overflow-hidden transition-all duration-150",
+        "rounded-ui border bg-surface overflow-hidden",
+        failed ? "border-danger-border" : "border-hairline",
       )}
     >
       <div
@@ -90,29 +84,28 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
           }
         }}
         aria-expanded={expanded}
-        className="w-full text-left px-3.5 py-2.5 flex items-start justify-between gap-3 cursor-pointer select-none hover:bg-fill-faint transition-colors"
+        className="w-full text-left px-2.5 py-2 flex items-start justify-between gap-2 cursor-pointer select-none hover:bg-surface-hover transition-colors"
       >
-        <div className="min-w-0 flex-1 space-y-1.5">
-          <div className="flex items-center gap-2">
-            <span className="text-muted-foreground shrink-0">
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="text-muted shrink-0">
               {expanded ? (
                 <ChevronDownIcon className="size-3.5" />
               ) : (
                 <ChevronRightIcon className="size-3.5" />
               )}
             </span>
-            <TerminalIcon className="size-3.5 text-muted-foreground shrink-0" />
-            <code className="font-glass-mono text-[13px] font-medium text-foreground truncate">
+            <code className="font-mono text-[12.5px] font-medium text-foreground truncate min-w-0">
               {block.cmd}
             </code>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 pl-5.5 text-[11px] text-muted-foreground">
+          <div className="flex flex-wrap items-center gap-1.5 pl-5 text-[10.5px] text-muted">
             <ExitPill exit={block.exit} />
 
             {dur && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-fill px-2 py-0.5 tabular-nums">
-                <ClockIcon className="size-3 opacity-75" />
+              <span className="inline-flex items-center gap-1 rounded-[4px] border border-hairline bg-canvas px-1.5 py-0.5 tabular-nums">
+                <ClockIcon className="size-2.5 opacity-75" />
                 {dur}
               </span>
             )}
@@ -120,26 +113,26 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
             {block.cwd && (
               <span
                 title={block.cwd}
-                className="inline-flex items-center gap-1 rounded-full bg-fill px-2 py-0.5 max-w-[240px] truncate font-glass-mono"
+                className="inline-flex items-center gap-1 rounded-[4px] border border-hairline bg-canvas px-1.5 py-0.5 max-w-[140px] sm:max-w-[240px] truncate font-mono"
               >
-                <FolderIcon className="size-3 shrink-0 opacity-75" />
+                <FolderIcon className="size-2.5 shrink-0 opacity-75" />
                 <span className="truncate">{block.cwd}</span>
               </span>
             )}
 
             {block.actor !== "unknown" && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-fill px-2 py-0.5 capitalize">
+              <span className="inline-flex items-center gap-1 rounded-[4px] border border-hairline bg-canvas px-1.5 py-0.5 capitalize">
                 {block.actor === "agent" ? (
-                  <BotIcon className="size-3 opacity-80" />
+                  <BotIcon className="size-2.5 opacity-80" />
                 ) : (
-                  <UserIcon className="size-3 opacity-80" />
+                  <UserIcon className="size-2.5 opacity-80" />
                 )}
                 {block.actor}
               </span>
             )}
 
             {timeStr && (
-              <span className="ml-auto text-[11px] opacity-75 tabular-nums">
+              <span className="ml-auto text-[10.5px] font-mono opacity-75 tabular-nums">
                 {timeStr}
               </span>
             )}
@@ -147,19 +140,19 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
         </div>
 
         <div
-          className="flex items-center gap-1 shrink-0 pt-0.5"
+          className="flex items-center gap-1 shrink-0"
           onClick={(e) => e.stopPropagation()}
         >
           <button
             type="button"
             title="Copy command"
             onClick={() => void copyText(block.cmd, "cmd")}
-            className="inline-flex items-center gap-1 rounded-control-xs bg-fill hover:bg-fill-strong px-2 py-1 text-[11px] font-medium text-foreground transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-[4px] border border-hairline bg-canvas hover:bg-surface-hover px-1.5 py-1 text-[10.5px] font-medium text-foreground transition-colors cursor-pointer"
           >
             {copiedCmd ? (
-              <CheckIcon className="size-3 text-emerald-500" />
+              <CheckIcon className="size-3 text-success" />
             ) : (
-              <CopyIcon className="size-3 opacity-75" />
+              <CopyIcon className="size-3 text-muted" />
             )}
             <span>Cmd</span>
           </button>
@@ -169,12 +162,12 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
               type="button"
               title="Copy output"
               onClick={() => void copyText(block.snippet ?? "", "out")}
-              className="inline-flex items-center gap-1 rounded-control-xs bg-fill hover:bg-fill-strong px-2 py-1 text-[11px] font-medium text-foreground transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-[4px] border border-hairline bg-canvas hover:bg-surface-hover px-1.5 py-1 text-[10.5px] font-medium text-foreground transition-colors cursor-pointer"
             >
               {copiedOut ? (
-                <CheckIcon className="size-3 text-emerald-500" />
+                <CheckIcon className="size-3 text-success" />
               ) : (
-                <CopyIcon className="size-3 opacity-75" />
+                <CopyIcon className="size-3 text-muted" />
               )}
               <span>Out</span>
             </button>
@@ -183,20 +176,20 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
       </div>
 
       {expanded && (
-        <div className="border-t border-separator bg-fill-faint px-3.5 py-2.5">
+        <div className="border-t border-hairline bg-output px-2.5 py-2">
           {hasSnippet ? (
             <div className="space-y-1">
-              <pre className="font-glass-mono text-[12px] leading-relaxed text-foreground/90 whitespace-pre-wrap break-words max-h-96 overflow-y-auto">
+              <pre className="font-mono text-[11.5px] leading-relaxed text-foreground/90 whitespace-pre overflow-x-auto max-h-96 overflow-y-auto m-0">
                 {block.snippet}
               </pre>
               {block.snippetTruncated && (
-                <p className="text-[11px] text-muted-foreground italic">
+                <p className="text-[10.5px] text-muted italic">
                   Output truncated at 16 KiB
                 </p>
               )}
             </div>
           ) : (
-            <p className="text-[12px] text-muted-foreground italic">
+            <p className="text-[11.5px] text-muted italic">
               No output snippet recorded for this command.
             </p>
           )}

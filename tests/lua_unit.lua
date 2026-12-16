@@ -127,11 +127,29 @@ eq(bad_t, false, "reject non-boolean transparent")
 local bad_b = pcall(M.validate_opts, { renderer = "pixel", transparent = true, bin = "" })
 eq(bad_b, false, "reject empty bin")
 
--- blocks_open renderer dispatch ("tui", "pixel", "auto") with mocked rex
+-- placement and panel_bounds validation + resolve_placement
+eq(M.validate_opts({ renderer = "tui", transparent = true, placement = "auto" }).placement, "auto", "validate placement auto")
+eq(M.validate_opts({ renderer = "tui", transparent = true, placement = "panel" }).placement, "panel", "validate placement panel")
+eq(M.validate_opts({ renderer = "tui", transparent = true, placement = "split" }).placement, "split", "validate placement split")
+eq(pcall(M.validate_opts, { renderer = "tui", transparent = true, placement = "float" }), false, "reject invalid placement")
+eq(M.validate_opts({ renderer = "tui", transparent = true, panel_bounds = { 0.1, 0.1, 0.8, 0.8 } }).panel_bounds[3], 0.8, "validate panel_bounds")
+eq(pcall(M.validate_opts, { renderer = "tui", transparent = true, panel_bounds = { 0.1, 0.1, 0.8 } }), false, "reject 3-element panel_bounds")
+eq(pcall(M.validate_opts, { renderer = "tui", transparent = true, panel_bounds = { 0.1, 0.1, "0.8", 0.8 } }), false, "reject non-number panel_bounds")
+eq(pcall(M.validate_opts, { renderer = "tui", transparent = true, panel_bounds = { 0.1, 0.1, 0, 0.8 } }), false, "reject non-positive panel_bounds width")
+
+eq(M.resolve_placement({ placement = "auto" }, true), "panel", "resolve_placement auto+pixel -> panel")
+eq(M.resolve_placement({ placement = "auto" }, false), "split", "resolve_placement auto+tui -> split")
+eq(M.resolve_placement({ placement = "panel" }, false), "panel", "resolve_placement panel+tui -> panel")
+eq(M.resolve_placement({ placement = "panel" }, true), "panel", "resolve_placement panel+pixel -> panel")
+eq(M.resolve_placement({ placement = "split" }, true), "split", "resolve_placement split+pixel -> split")
+eq(M.resolve_placement({ placement = "split" }, false), "split", "resolve_placement split+tui -> split")
+
+-- blocks_open renderer & placement dispatch with mocked rex
 local saved_rex = _G.rex
 local actions = {}
 local exec_calls = {}
 local split_calls = {}
+local layer_calls = {}
 local pixel_probe_ok = true
 _G.rex = {
   action = function(spec) actions[spec.name] = spec end,
@@ -142,10 +160,14 @@ _G.rex = {
       split_calls[#split_calls + 1] = t
       return { block_ids = { "block:split-1" } }, nil
     end,
+    new_layer = function(t)
+      layer_calls[#layer_calls + 1] = t
+      return { block_ids = { "block:layer-1" } }, nil
+    end,
   },
   exec = function(argv)
     exec_calls[#exec_calls + 1] = argv
-    if argv[1] == "rex-blocks-pixel" and argv[2] == "--version" then
+    if argv[1]:match("[^/]+$") == "rex-blocks-pixel" and argv[2] == "--version" then
       return pixel_probe_ok and { ok = true, stdout = "0.1.0" } or { ok = false, stderr = "not found" }
     end
     return { ok = true, stdout = "0.2.2" }
@@ -154,34 +176,68 @@ _G.rex = {
 
 M.setup({ renderer = "tui" })
 local res_tui = actions.blocks_open.run({ block_id = "B", session_id = "S" }, {})
-eq(res_tui.block_id, "block:split-1", "tui mode opens split")
+eq(res_tui.block_id, "block:split-1", "tui mode with auto placement opens split")
+eq(res_tui.placement, "split", "tui mode reports split placement")
 eq(#split_calls, 1, "tui mode calls new_split")
+eq(#layer_calls, 0, "tui mode does not call new_layer")
+
+split_calls = {}
+layer_calls = {}
+local res_tui_panel = actions.blocks_open.run({ block_id = "B", session_id = "S" }, { placement = "panel" })
+eq(res_tui_panel.block_id, "block:layer-1", "tui mode with panel placement opens layer")
+eq(res_tui_panel.placement, "panel", "tui mode with panel placement reports panel")
+eq(#layer_calls, 1, "tui mode with panel placement calls new_layer")
+eq(#split_calls, 0, "tui mode with panel placement does not call new_split")
+eq(layer_calls[1].session_id, "S", "new_layer receives session_id")
+eq(layer_calls[1].bounds[1], 0.12, "new_layer receives default panel_bounds")
+eq(layer_calls[1].layout.options.command[1]:match("[^/]+$"), "rex-blocks", "tui panel launches rex-blocks")
 
 exec_calls = {}
 split_calls = {}
+layer_calls = {}
 pixel_probe_ok = true
 local res_pixel = actions.blocks_open.run({ block_id = "B", session_id = "S" }, { renderer = "pixel" })
 eq(res_pixel.renderer, "pixel", "pixel mode returns pixel renderer")
-eq(res_pixel.block_id, "block:split-1", "pixel mode opens split")
-eq(#split_calls, 1, "pixel mode calls new_split")
+eq(res_pixel.block_id, "block:layer-1", "pixel mode with auto placement opens layer")
+eq(res_pixel.placement, "panel", "pixel mode with auto placement reports panel")
+eq(#layer_calls, 1, "pixel mode with auto placement calls new_layer")
+eq(#split_calls, 0, "pixel mode with auto placement does not call new_split")
 eq(#exec_calls, 1, "pixel mode only probes version via exec")
-eq(split_calls[1].layout.options.command[1]:match("[^/]+$"), "rex-blocks-pixel", "pixel mode launches rex-blocks-pixel in split")
-eq(split_calls[1].layout.options.command[2], "open", "pixel mode passes open subcommand")
+eq(layer_calls[1].layout.options.command[1]:match("[^/]+$"), "rex-blocks-pixel", "pixel mode launches rex-blocks-pixel in layer")
+eq(layer_calls[1].layout.options.command[2], "open", "pixel mode passes open subcommand")
 
 exec_calls = {}
 split_calls = {}
+layer_calls = {}
+pixel_probe_ok = true
+local res_pixel_split = actions.blocks_open.run({ block_id = "B", session_id = "S" }, { renderer = "pixel", placement = "split" })
+eq(res_pixel_split.renderer, "pixel", "pixel+split returns pixel renderer")
+eq(res_pixel_split.block_id, "block:split-1", "pixel+split opens split")
+eq(res_pixel_split.placement, "split", "pixel+split reports split placement")
+eq(#split_calls, 1, "pixel+split calls new_split")
+eq(#layer_calls, 0, "pixel+split does not call new_layer")
+
+exec_calls = {}
+split_calls = {}
+layer_calls = {}
 pixel_probe_ok = true
 local res_auto_ok = actions.blocks_open.run({ block_id = "B", session_id = "S" }, { renderer = "auto" })
 eq(res_auto_ok.renderer, "pixel", "auto mode uses pixel when probe succeeds")
-eq(res_auto_ok.block_id, "block:split-1", "auto mode opens split for pixel")
-eq(#split_calls, 1, "auto mode calls new_split")
+eq(res_auto_ok.block_id, "block:layer-1", "auto mode opens layer for pixel")
+eq(res_auto_ok.placement, "panel", "auto mode reports panel for pixel")
+eq(#layer_calls, 1, "auto mode calls new_layer when pixel succeeds")
+eq(#split_calls, 0, "auto mode does not call new_split when pixel succeeds")
 eq(#exec_calls, 1, "auto mode only probes version via exec")
 
 exec_calls = {}
 split_calls = {}
+layer_calls = {}
 pixel_probe_ok = false
 local res_auto_fb = actions.blocks_open.run({ block_id = "B", session_id = "S" }, { renderer = "auto" })
-eq(res_auto_fb.block_id, "block:split-1", "auto mode falls back to tui when pixel probe fails")
+eq(res_auto_fb.block_id, "block:split-1", "auto mode falls back to tui split when pixel probe fails")
+eq(res_auto_fb.placement, "split", "auto mode fallback reports split placement")
+eq(#split_calls, 1, "auto mode fallback calls new_split")
+eq(#layer_calls, 0, "auto mode fallback does not call new_layer")
 
 _G.rex = saved_rex
 return "ok"
