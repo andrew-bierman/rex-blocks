@@ -3,10 +3,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  findJsRuntime,
   findPixelPackageDir,
   getLegacyPixelBootstrapDir,
   getPixelBootstrapDir,
   parseCliArgs,
+  resolvePixelBinPath,
 } from "../src/cli";
 
 const BINARY_PATH = path.resolve(import.meta.dir, "../dist/rex-blocks-pixel");
@@ -139,6 +141,54 @@ describe("compiled dist/rex-blocks-pixel binary", () => {
       else delete process.env.PIXEL_PACKAGE_DIR;
       if (prevXdg !== undefined) process.env.XDG_DATA_HOME = prevXdg;
       else delete process.env.XDG_DATA_HOME;
+    }
+  });
+
+  test("resolvePixelBinPath returns dist/bin.js when present and null otherwise", () => {
+    const cacheBase = path.join(os.homedir(), ".cache", "rex-pixel", "tmp");
+    fs.mkdirSync(cacheBase, { recursive: true });
+    const tmpPkg = fs.mkdtempSync(path.join(cacheBase, "rex-pixel-bin-"));
+    try {
+      expect(resolvePixelBinPath(tmpPkg)).toBeNull();
+      const distDir = path.join(tmpPkg, "dist");
+      fs.mkdirSync(distDir, { recursive: true });
+      const binPath = path.join(distDir, "bin.js");
+      fs.writeFileSync(binPath, "#!/usr/bin/env node\n");
+      expect(resolvePixelBinPath(tmpPkg)).toBe(binPath);
+    } finally {
+      fs.rmSync(tmpPkg, { recursive: true, force: true });
+    }
+  });
+
+  test("findJsRuntime finds executable bun/node on PATH and falls back when PATH is empty", () => {
+    const prevPath = process.env.PATH;
+    const cacheBase = path.join(os.homedir(), ".cache", "rex-pixel", "tmp");
+    fs.mkdirSync(cacheBase, { recursive: true });
+    const tmpBinDir = fs.mkdtempSync(path.join(cacheBase, "rex-pixel-runtime-"));
+    try {
+      const fakeBun = path.join(tmpBinDir, "bun");
+      fs.writeFileSync(fakeBun, "#!/bin/sh\nexit 0\n");
+      fs.chmodSync(fakeBun, 0o755);
+
+      process.env.PATH = tmpBinDir;
+      expect(findJsRuntime()).toBe(fakeBun);
+
+      fs.rmSync(fakeBun);
+      const fakeNode = path.join(tmpBinDir, "node");
+      fs.writeFileSync(fakeNode, "#!/bin/sh\nexit 0\n");
+      fs.chmodSync(fakeNode, 0o755);
+      expect(findJsRuntime()).toBe(fakeNode);
+
+      // With empty PATH, fallback should still resolve an installed runtime or null
+      process.env.PATH = "";
+      const fallback = findJsRuntime();
+      if (fallback !== null) {
+        expect(fs.existsSync(fallback)).toBe(true);
+      }
+    } finally {
+      fs.rmSync(tmpBinDir, { recursive: true, force: true });
+      if (prevPath !== undefined) process.env.PATH = prevPath;
+      else delete process.env.PATH;
     }
   });
 });
