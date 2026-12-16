@@ -10,9 +10,9 @@ Rex draws its own panes and plugins cannot draw into them. To browse a pane's co
 
 ## Install
 
-Use Linux with Rex `>= 0.1.0-preview.22` (API revision `>= 19`; Amber's CLI requires Rex API revision `>= 18`), Git, and [mise](https://mise.jdx.dev) for the pinned Rust toolchain. Install [rex-ledger](https://github.com/andrew-bierman/rex-ledger) and enable its shell hook to record the commands you want to browse.
+Use Linux with Rex `1.0.1+` (API revision `>= 31`; Amber's CLI requires Rex API revision `>= 18`), Git, and [mise](https://mise.jdx.dev) for the pinned Rust toolchain. Install [rex-ledger](https://github.com/andrew-bierman/rex-ledger) and enable its shell hook to record the commands you want to browse.
 
-Install with [Amber](https://github.com/andrew-bierman/amber) (recommended):
+Install with [Amber](https://github.com/rawnly/amber) (recommended):
 
 ```sh
 amber install andrew-bierman/rex-blocks
