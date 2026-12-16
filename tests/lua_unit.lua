@@ -162,15 +162,20 @@ split_calls = {}
 pixel_probe_ok = true
 local res_pixel = actions.blocks_open.run({ block_id = "B", session_id = "S" }, { renderer = "pixel" })
 eq(res_pixel.renderer, "pixel", "pixel mode returns pixel renderer")
-eq(#split_calls, 0, "pixel mode does not open split")
-eq(exec_calls[2][1], "rex-blocks-pixel", "pixel mode launches rex-blocks-pixel")
-eq(exec_calls[2][2], "open", "pixel mode passes open subcommand")
+eq(res_pixel.block_id, "block:split-1", "pixel mode opens split")
+eq(#split_calls, 1, "pixel mode calls new_split")
+eq(#exec_calls, 1, "pixel mode only probes version via exec")
+eq(split_calls[1].layout.options.command[1]:match("[^/]+$"), "rex-blocks-pixel", "pixel mode launches rex-blocks-pixel in split")
+eq(split_calls[1].layout.options.command[2], "open", "pixel mode passes open subcommand")
 
 exec_calls = {}
 split_calls = {}
 pixel_probe_ok = true
 local res_auto_ok = actions.blocks_open.run({ block_id = "B", session_id = "S" }, { renderer = "auto" })
 eq(res_auto_ok.renderer, "pixel", "auto mode uses pixel when probe succeeds")
+eq(res_auto_ok.block_id, "block:split-1", "auto mode opens split for pixel")
+eq(#split_calls, 1, "auto mode calls new_split")
+eq(#exec_calls, 1, "auto mode only probes version via exec")
 
 exec_calls = {}
 split_calls = {}

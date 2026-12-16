@@ -247,12 +247,19 @@ function M.setup(user, ctx)
       end
 
       if use_pixel then
-        local pr, perr = rex.exec(M.pixel_argv(o, ctx.session_id, origin), { timeout = 5 })
-        if pr == nil or not pr.ok then
-          error("blocks_open: pixel launch failed at " .. tostring(o.bin) .. ": " ..
-            tostring(perr or (pr and pr.stderr)), 0)
-        end
-        return { renderer = "pixel", origin = origin }
+        local split, err = rex.session.new_split{
+          anchor_id = origin,
+          direction = o.direction,
+          side = o.side,
+          ratio = o.ratio,
+          focus = args.focus ~= false,
+          layout = rex.layout.block{
+            flavor = SHELL,
+            options = { command = M.pixel_argv(o, ctx.session_id, origin) },
+          },
+        }
+        if err ~= nil then error(err, 0) end
+        return { block_id = split.block_ids[1], origin = origin, renderer = "pixel" }
       end
 
       o.binary = M.resolve_binary(args.binary or opts.binary, { prefix = prefix })
