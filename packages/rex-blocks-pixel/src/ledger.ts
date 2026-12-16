@@ -1,0 +1,423 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export type ActorKind = "human" | "agent" | "unknown";
+
+export interface BlockEntry {
+  id: string;
+  ts: number;
+  end: number | null;
+  durMs: number | null;
+  exit: number | null;
+  cmd: string;
+  cwd: string | null;
+  host: string | null;
+  block: string;
+  session: string | null;
+  actor: ActorKind;
+  snippet: string | null;
+  snippetTruncated: boolean;
+}
+
+export interface LedgerSnapshot {
+  session: string;
+  origin: string;
+  blocks: BlockEntry[];
+  skipped: number;
+  olderHistoryNotLoaded: boolean;
+}
+
+const MAX_LINE_BYTES = 256 * 1024;
+const MAX_SNIPPET_BYTES = 16 * 1024;
+const MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+const MAX_DAY_FILES = 3;
+const MAX_ENTRIES = 20_000;
+
+export function defaultLedgerDir(): string {
+  const envDir = process.env.REX_LEDGER_DIR;
+  if (envDir && envDir.trim().length > 0) {
+    return envDir;
+  }
+  const dataHome = process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share");
+  return path.join(dataHome, "rex-ledger");
+}
+
+export function stripAnsiAndControl(input: string): { text: string; truncated: boolean } {
+  // Strip ANSI CSI, OSC, and 2-byte ESC sequences
+  const noAnsi = input
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+    .replace(/\x1b[@-Z\\-_]/g, "");
+
+  let clean = "";
+  for (let i = 0; i < noAnsi.length; i += 1) {
+    const code = noAnsi.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || (code >= 0x20 && code !== 0x7f)) {
+      clean += noAnsi[i];
+    }
+  }
+
+  const buf = Buffer.from(clean, "utf8");
+  if (buf.byteLength <= MAX_SNIPPET_BYTES) {
+    return { text: clean, truncated: false };
+  }
+
+  let end = MAX_SNIPPET_BYTES;
+  // Back up if we landed in the middle of a multi-byte UTF-8 sequence
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return { text: buf.subarray(0, end).toString("utf8"), truncated: true };
+}
+
+type LineParseResult =
+  | { status: "entry"; entry: BlockEntry; recoveredSkipped: number }
+  | { status: "junk" }
+  | { status: "skip" };
+
+function parseObject(obj: Record<string, unknown>): LineParseResult {
+  if (obj.v !== undefined && obj.v !== 1) {
+    return { status: "skip" };
+  }
+  if (obj.kind !== undefined && obj.kind !== "command") {
+    return { status: "skip" };
+  }
+
+  if (typeof obj.ts !== "number" || !Number.isFinite(obj.ts)) {
+    return { status: "skip" };
+  }
+  const ts = obj.ts >= 1e11 ? obj.ts / 1000 : obj.ts;
+
+  if (typeof obj.cmd !== "string" || obj.cmd.trim().length === 0) {
+    return { status: "skip" };
+  }
+  const cmd = obj.cmd;
+  if (cmd.startsWith("PROMPT_COMMAND=") || cmd.startsWith("__rl_")) {
+    return { status: "junk" };
+  }
+
+  const block =
+    typeof obj.rex_block === "string" && obj.rex_block.length > 0
+      ? obj.rex_block
+      : typeof obj.block === "string" && obj.block.length > 0
+        ? obj.block
+        : null;
+  if (!block) {
+    return { status: "skip" };
+  }
+
+  const session =
+    typeof obj.rex_session === "string" && obj.rex_session.length > 0
+      ? obj.rex_session
+      : typeof obj.session === "string" && obj.session.length > 0
+        ? obj.session
+        : null;
+
+  let end: number | null = null;
+  if (typeof obj.end === "number" && Number.isFinite(obj.end)) {
+    const normalizedEnd = obj.end >= 1e11 ? obj.end / 1000 : obj.end;
+    if (normalizedEnd >= ts) {
+      end = normalizedEnd;
+    }
+  }
+
+  let durMs: number | null = null;
+  if (typeof obj.dur_ms === "number" && Number.isFinite(obj.dur_ms) && obj.dur_ms >= 0) {
+    durMs = obj.dur_ms;
+    if (end === null) {
+      end = ts + durMs / 1000;
+    }
+  } else if (end !== null) {
+    durMs = Math.round((end - ts) * 1000);
+  }
+
+  const exit =
+    typeof obj.exit === "number" && Number.isInteger(obj.exit) ? obj.exit : null;
+  const cwd = typeof obj.cwd === "string" ? obj.cwd : null;
+  const host = typeof obj.host === "string" ? obj.host : null;
+
+  const actor: ActorKind =
+    obj.actor === "human" || obj.actor === "agent" ? obj.actor : "unknown";
+
+  const id =
+    typeof obj.id === "string" && obj.id.length > 0
+      ? obj.id
+      : `${block}@${ts.toFixed(6)}`;
+
+  let snippet: string | null = null;
+  let snippetTruncated = obj.snippet_truncated === true;
+  if (typeof obj.snippet === "string") {
+    const cleaned = stripAnsiAndControl(obj.snippet);
+    snippet = cleaned.text;
+    if (cleaned.truncated) {
+      snippetTruncated = true;
+    }
+  }
+
+  return {
+    status: "entry",
+    recoveredSkipped: 0,
+    entry: {
+      id,
+      ts,
+      end,
+      durMs,
+      exit,
+      cmd,
+      cwd,
+      host,
+      block,
+      session,
+      actor,
+      snippet,
+      snippetTruncated,
+    },
+  };
+}
+
+export function parseLedgerLine(rawLine: string): LineParseResult {
+  if (Buffer.byteLength(rawLine, "utf8") > MAX_LINE_BYTES) {
+    return { status: "skip" };
+  }
+  const trimmed = rawLine.trim();
+  if (trimmed.length === 0) {
+    return { status: "junk" };
+  }
+
+  try {
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { status: "skip" };
+    }
+    return parseObject(parsed as Record<string, unknown>);
+  } catch {
+    // Recover from an unterminated fragment followed by an embedded `{"`
+    let searchFrom = 1;
+    while (searchFrom < trimmed.length) {
+      const idx = trimmed.indexOf('{"', searchFrom);
+      if (idx < 0) break;
+      try {
+        const parsed = JSON.parse(trimmed.slice(idx)) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          const res = parseObject(parsed as Record<string, unknown>);
+          if (res.status === "entry") {
+            return { status: "entry", entry: res.entry, recoveredSkipped: 1 };
+          }
+          if (res.status === "junk") {
+            return { status: "skip" };
+          }
+        }
+      } catch {
+        // continue searching
+      }
+      searchFrom = idx + 2;
+    }
+    return { status: "skip" };
+  }
+}
+
+export interface LedgerFilesResolution {
+  mode: "file" | "dir";
+  watchDir: string;
+  files: string[];
+  olderHistoryNotLoaded: boolean;
+}
+
+export function resolveLedgerFiles(ledgerPath: string): LedgerFilesResolution {
+  const resolved = path.resolve(ledgerPath);
+  const looksLikeFile =
+    resolved.endsWith(".jsonl") ||
+    (fs.existsSync(resolved) && fs.statSync(resolved).isFile());
+
+  if (looksLikeFile) {
+    return {
+      mode: "file",
+      watchDir: path.dirname(resolved),
+      files: fs.existsSync(resolved) ? [resolved] : [],
+      olderHistoryNotLoaded: false,
+    };
+  }
+
+  const commandsDir = path.join(resolved, "commands");
+  const targetDir =
+    fs.existsSync(commandsDir) && fs.statSync(commandsDir).isDirectory()
+      ? commandsDir
+      : resolved;
+
+  if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+    return {
+      mode: "dir",
+      watchDir: resolved,
+      files: [],
+      olderHistoryNotLoaded: false,
+    };
+  }
+
+  const allJsonl = fs
+    .readdirSync(targetDir)
+    .filter((name) => name.endsWith(".jsonl"))
+    .sort()
+    .map((name) => path.join(targetDir, name));
+
+  const older = allJsonl.length > MAX_DAY_FILES;
+  const files = older ? allJsonl.slice(allJsonl.length - MAX_DAY_FILES) : allJsonl;
+
+  return {
+    mode: "dir",
+    watchDir: targetDir,
+    files,
+    olderHistoryNotLoaded: older,
+  };
+}
+
+function readTailText(filePath: string, maxBytes: number): { text: string; truncated: boolean } {
+  const stat = fs.statSync(filePath);
+  if (stat.size <= maxBytes) {
+    return { text: fs.readFileSync(filePath, "utf8"), truncated: false };
+  }
+
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const startOffset = stat.size - maxBytes;
+    const buf = Buffer.allocUnsafe(maxBytes);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, startOffset);
+    const slice = buf.subarray(0, bytesRead);
+    const firstNewline = slice.indexOf(0x0a);
+    const text =
+      firstNewline >= 0
+        ? slice.subarray(firstNewline + 1).toString("utf8")
+        : slice.toString("utf8");
+    return { text, truncated: true };
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function readLedgerSnapshot(
+  ledgerPath: string,
+  session: string,
+  origin: string,
+): LedgerSnapshot {
+  const resolution = resolveLedgerFiles(ledgerPath);
+  let olderHistoryNotLoaded = resolution.olderHistoryNotLoaded;
+
+  // Select newest files within MAX_TOTAL_BYTES budget
+  let remainingBytes = MAX_TOTAL_BYTES;
+  const chunks: { file: string; text: string }[] = [];
+
+  for (let i = resolution.files.length - 1; i >= 0; i -= 1) {
+    const file = resolution.files[i];
+    if (!fs.existsSync(file)) continue;
+    const size = fs.statSync(file).size;
+    if (remainingBytes <= 0) {
+      if (size > 0) olderHistoryNotLoaded = true;
+      continue;
+    }
+    const { text, truncated } = readTailText(file, remainingBytes);
+    if (truncated) olderHistoryNotLoaded = true;
+    remainingBytes -= Math.min(size, remainingBytes);
+    chunks.unshift({ file, text });
+  }
+
+  let skipped = 0;
+  const byId = new Map<string, BlockEntry>();
+
+  for (const chunk of chunks) {
+    const lastNl = chunk.text.lastIndexOf("\n");
+    if (lastNl < 0) {
+      // Partial trailing line only; wait until newline arrives
+      continue;
+    }
+    const completeText = chunk.text.slice(0, lastNl);
+    const lines = completeText.split("\n");
+    for (const line of lines) {
+      const res = parseLedgerLine(line);
+      if (res.status === "skip") {
+        skipped += 1;
+        continue;
+      }
+      if (res.status === "junk") {
+        continue;
+      }
+      skipped += res.recoveredSkipped;
+      const entry = res.entry;
+      if (entry.block !== origin) continue;
+      if (entry.session !== null && entry.session !== session) continue;
+      byId.set(entry.id, entry);
+    }
+  }
+
+  let blocks = Array.from(byId.values());
+  if (blocks.length > MAX_ENTRIES) {
+    olderHistoryNotLoaded = true;
+    blocks = blocks.slice(blocks.length - MAX_ENTRIES);
+  }
+
+  return {
+    session,
+    origin,
+    blocks,
+    skipped,
+    olderHistoryNotLoaded,
+  };
+}
+
+export class LedgerWatcher {
+  private watcher: fs.FSWatcher | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private closed = false;
+
+  constructor(
+    private readonly ledgerPath: string,
+    private readonly onChange: () => void,
+    pollMs: number = 500,
+  ) {
+    this.startWatch();
+    this.pollTimer = setInterval(() => {
+      if (!this.closed) this.onChange();
+    }, pollMs);
+  }
+
+  private startWatch(): void {
+    const resolution = resolveLedgerFiles(this.ledgerPath);
+    const target =
+      resolution.mode === "file" && fs.existsSync(this.ledgerPath)
+        ? this.ledgerPath
+        : fs.existsSync(resolution.watchDir)
+          ? resolution.watchDir
+          : null;
+
+    if (!target) return;
+
+    try {
+      this.watcher = fs.watch(target, () => {
+        if (this.closed) return;
+        if (this.debounceTimer) clearTimeout(this.debounceTimer);
+        this.debounceTimer = setTimeout(() => {
+          this.debounceTimer = null;
+          if (!this.closed) this.onChange();
+        }, 25);
+      });
+    } catch {
+      // Fall back to polling if fs.watch fails on missing/transient path
+    }
+  }
+
+  close(): void {
+    this.closed = true;
+    if (this.debounceTimer) {
+      clearTimeout(this.debounceTimer);
+      this.debounceTimer = null;
+    }
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    if (this.watcher) {
+      this.watcher.close();
+      this.watcher = null;
+    }
+  }
+}

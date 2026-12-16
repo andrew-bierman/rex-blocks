@@ -20,6 +20,9 @@ local SHELL = "com.superlogical.terminal.shell"
 
 local defaults = {
   binary = "rex-blocks",   -- sidecar executable (absolute path recommended)
+  bin = nil,               -- optional PixelGUI binary override (defaults to "rex-blocks-pixel")
+  renderer = "tui",        -- "tui" | "pixel" | "auto"
+  transparent = true,      -- pass --transparent to PixelGUI
   ledger = nil,            -- ledger dir or JSONL file; nil = sidecar default
   direction = "horizontal",
   side = "after",
@@ -94,6 +97,7 @@ function M.resolve_binary(bin, env)
     local clean_home = home:gsub("/+$", "")
     fallbacks[#fallbacks + 1] = clean_home .. "/.local/share/rex/plugins/.amber/bin/" .. expanded
     fallbacks[#fallbacks + 1] = clean_home .. "/.local/bin/" .. expanded
+    fallbacks[#fallbacks + 1] = clean_home .. "/.bun/bin/" .. expanded
     fallbacks[#fallbacks + 1] = clean_home .. "/.cargo/bin/" .. expanded
   end
   fallbacks[#fallbacks + 1] = "/opt/homebrew/bin/" .. expanded
@@ -117,6 +121,33 @@ function M.argv(opts, session, origin)
   end
   if opts.wl_copy then argv[#argv + 1] = "--wl-copy" end
   return argv
+end
+
+-- Argv for the PixelGUI host (`rex-blocks-pixel open ...`). Pure.
+function M.pixel_argv(opts, session, origin)
+  local pixel_bin = opts.bin or "rex-blocks-pixel"
+  local argv = { pixel_bin, "open", "--session", session, "--origin", origin }
+  if opts.ledger and opts.ledger ~= "" then
+    argv[#argv + 1] = "--ledger"
+    argv[#argv + 1] = expand_home(opts.ledger)
+  end
+  if opts.transparent then
+    argv[#argv + 1] = "--transparent"
+  end
+  return argv
+end
+
+function M.validate_opts(opts)
+  if opts.renderer ~= "tui" and opts.renderer ~= "pixel" and opts.renderer ~= "auto" then
+    error("rex_blocks: invalid renderer '" .. tostring(opts.renderer) .. "' (expected 'tui', 'pixel', or 'auto')", 0)
+  end
+  if type(opts.transparent) ~= "boolean" then
+    error("rex_blocks: transparent must be a boolean", 0)
+  end
+  if opts.bin ~= nil and (type(opts.bin) ~= "string" or opts.bin == "") then
+    error("rex_blocks: bin must be a non-empty string or nil", 0)
+  end
+  return opts
 end
 
 -- Build pick items from `rex-blocks --list --json` output lines (oldest first;
@@ -171,9 +202,12 @@ function M.pick_failed(reason)
 end
 
 function M.setup(user, ctx)
-  local opts = merge(defaults, user)
+  local opts = M.validate_opts(merge(defaults, user))
   local prefix = type(ctx) == "table" and (ctx.prefix or ctx.plugin_dir) or nil
   opts.binary = M.resolve_binary(opts.binary, { prefix = prefix })
+  if opts.bin ~= nil then
+    opts.bin = M.resolve_binary(opts.bin, { prefix = prefix })
+  end
 
   -- [actions] name: lowercase letters, digits, underscores. args: a trailing ? marks optional.
   -- [lua-ref] rex.action{...}
@@ -183,15 +217,45 @@ function M.setup(user, ctx)
     description = "Open the rex-blocks sidecar in a split next to this pane.",
     category = "Blocks",
     keywords = "blocks warp commands history ledger",
-    args = { block = "string?", binary = "string?", ledger = "string?", focus = "boolean?" },
+    args = { block = "string?", binary = "string?", bin = "string?", renderer = "string?", ledger = "string?", focus = "boolean?" },
     run = function(ctx, args)
       -- [actions] ctx.block_id is the action's block, ctx.session_id its session.
       local origin = args.block or ctx.block_id
       if origin == nil then error("blocks_open: no origin block; pass block=ID", 0) end
       if ctx.session_id == nil then error("blocks_open: no session in ctx", 0) end
-      local o = merge(opts, {})
+      local o = M.validate_opts(merge(opts, {
+        renderer = args.renderer or opts.renderer,
+        bin = args.bin or opts.bin,
+        ledger = args.ledger or opts.ledger,
+      }))
+      local use_pixel = false
+      local pixel_bin = M.resolve_binary(o.bin or "rex-blocks-pixel", { prefix = prefix })
+      if o.renderer == "pixel" then
+        local probe, perr = rex.exec({ pixel_bin, "--version" }, { timeout = 3 })
+        if probe == nil or not probe.ok then
+          error("blocks_open: pixel binary not usable at " .. tostring(pixel_bin) .. ": " ..
+            tostring(perr or (probe and probe.stderr)), 0)
+        end
+        o.bin = pixel_bin
+        use_pixel = true
+      elseif o.renderer == "auto" then
+        local probe = rex.exec({ pixel_bin, "--version" }, { timeout = 3 })
+        if probe ~= nil and probe.ok then
+          o.bin = pixel_bin
+          use_pixel = true
+        end
+      end
+
+      if use_pixel then
+        local pr, perr = rex.exec(M.pixel_argv(o, ctx.session_id, origin), { timeout = 5 })
+        if pr == nil or not pr.ok then
+          error("blocks_open: pixel launch failed at " .. tostring(o.bin) .. ": " ..
+            tostring(perr or (pr and pr.stderr)), 0)
+        end
+        return { renderer = "pixel", origin = origin }
+      end
+
       o.binary = M.resolve_binary(args.binary or opts.binary, { prefix = prefix })
-      o.ledger = args.ledger or opts.ledger
       local probe, perr = rex.exec({ o.binary, "--version" }, { timeout = 3 })
       if probe == nil or not probe.ok then
         error("blocks_open: binary not usable at " .. tostring(o.binary) .. ": " ..

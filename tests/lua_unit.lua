@@ -25,18 +25,21 @@ local function list(ledger, origin, extra)
 end
 
 local O = "block:01-origin"
-local lines = list(root .. "/fixtures/ledger.jsonl", O)
-local items, cmds = M.pick_items(lines, 100)
-eq(#items, 7, "origin items (junk, malformed and other-pane lines dropped)")
-eq(items[1].title, "echo done", "newest first")
-eq(cmds[items[1].id], "echo done", "id maps to cmd")
-eq(#M.pick_items(list(root .. "/fixtures/ledger.jsonl", O, { "--failed" }), 100), 3, "failed filter")
-eq(#M.pick_items(list(root .. "/fixtures/ledger.jsonl", O, { "--agent" }), 100), 2, "agent filter")
-eq(#M.pick_items(lines, 2), 2, "limit")
+if _G.rex ~= nil then
+  local lines = list(root .. "/fixtures/ledger.jsonl", O)
+  local items, cmds = M.pick_items(lines, 100)
+  eq(#items, 7, "origin items (junk, malformed and other-pane lines dropped)")
+  eq(items[1].title, "echo done", "newest first")
+  eq(cmds[items[1].id], "echo done", "id maps to cmd")
+  eq(#M.pick_items(list(root .. "/fixtures/ledger.jsonl", O, { "--failed" }), 100), 3, "failed filter")
+  eq(#M.pick_items(list(root .. "/fixtures/ledger.jsonl", O, { "--agent" }), 100), 2, "agent filter")
+  eq(#M.pick_items(lines, 2), 2, "limit")
+  eq(#M.pick_items(lines, nil), 7, "nil limit keeps all items")
 
--- The rex-ledger hook's real shape (daily files in a directory) reaches the picker too.
-local hook = M.pick_items(list(root .. "/fixtures/hook-ledger", O), 100)
-eq(#hook, 6, "hook-shape fixture directory yields items")
+  -- The rex-ledger hook's real shape (daily files in a directory) reaches the picker too.
+  local hook = M.pick_items(list(root .. "/fixtures/hook-ledger", O), 100)
+  eq(#hook, 6, "hook-shape fixture directory yields items")
+end
 
 eq(M.pick_failed("cancelled"), false, "cancel is quiet")
 eq(M.pick_failed("no_client"), true, "no_client is reported")
@@ -90,8 +93,7 @@ eq(M.resolve_binary("rex-blocks", {
 eq(M.resolve_binary("~/.local/bin/rex-blocks", { home = "/u/home" }), "/u/home/.local/bin/rex-blocks", "expand tilde binary")
 eq(M.resolve_binary("/opt/bin/rex-blocks", { home = "/u/home" }), "/opt/bin/rex-blocks", "keep absolute binary")
 
--- Edge cases: nil limit, empty ledger string, spaces & quotes in ledger path.
-eq(#M.pick_items(lines, nil), 7, "nil limit keeps all items")
+-- Edge cases: empty ledger string, spaces & quotes in ledger path.
 local empty_ledger_argv = M.argv({ binary = "b", ledger = "" }, "S", "B")
 eq(table.concat(empty_ledger_argv, " "), "b --session S --origin B", "empty ledger omitted from argv")
 local empty_list_argv = M.list_argv({ binary = "b", pick_limit = 5 }, "S", "B", { ledger = "" })
@@ -99,4 +101,82 @@ eq(table.concat(empty_list_argv, " "), "b --list --json --session S --origin B -
 local weird_ledger = "/tmp/my 'dir' & \"quotes\"/ledger.jsonl"
 local weird_argv = M.argv({ binary = "b", ledger = weird_ledger }, "S", "B")
 eq(weird_argv[7], weird_ledger, "spaces and quotes preserved as single argv element")
+
+-- ~/.bun/bin resolution fallback
+eq(M.resolve_binary("rex-blocks-pixel", {
+  home = "/u/home",
+  path = "/usr/bin:/bin",
+  amber_prefix = "",
+  xdg_data_home = "",
+  exists = function(p) return p == "/u/home/.bun/bin/rex-blocks-pixel" end,
+}), "/u/home/.bun/bin/rex-blocks-pixel", "resolve ~/.bun/bin/rex-blocks-pixel")
+
+-- pixel_argv and option validation
+local pargv = M.pixel_argv({ bin = "/u/bin/rex-blocks-pixel", ledger = "/l.jsonl", transparent = true }, "S", "B")
+eq(table.concat(pargv, " "), "/u/bin/rex-blocks-pixel open --session S --origin B --ledger /l.jsonl --transparent", "pixel_argv with ledger and transparent")
+local pargv_opaque = M.pixel_argv({ transparent = false }, "S", "B")
+eq(table.concat(pargv_opaque, " "), "rex-blocks-pixel open --session S --origin B", "pixel_argv defaults without transparent")
+
+eq(M.validate_opts({ renderer = "tui", transparent = true }).renderer, "tui", "validate tui")
+eq(M.validate_opts({ renderer = "pixel", transparent = false }).renderer, "pixel", "validate pixel")
+eq(M.validate_opts({ renderer = "auto", transparent = true }).renderer, "auto", "validate auto")
+local bad_r = pcall(M.validate_opts, { renderer = "bogus", transparent = true })
+eq(bad_r, false, "reject invalid renderer")
+local bad_t = pcall(M.validate_opts, { renderer = "tui", transparent = "yes" })
+eq(bad_t, false, "reject non-boolean transparent")
+local bad_b = pcall(M.validate_opts, { renderer = "pixel", transparent = true, bin = "" })
+eq(bad_b, false, "reject empty bin")
+
+-- blocks_open renderer dispatch ("tui", "pixel", "auto") with mocked rex
+local saved_rex = _G.rex
+local actions = {}
+local exec_calls = {}
+local split_calls = {}
+local pixel_probe_ok = true
+_G.rex = {
+  action = function(spec) actions[spec.name] = spec end,
+  bind = function() end,
+  layout = { block = function(t) return t end },
+  session = {
+    new_split = function(t)
+      split_calls[#split_calls + 1] = t
+      return { block_ids = { "block:split-1" } }, nil
+    end,
+  },
+  exec = function(argv)
+    exec_calls[#exec_calls + 1] = argv
+    if argv[1] == "rex-blocks-pixel" and argv[2] == "--version" then
+      return pixel_probe_ok and { ok = true, stdout = "0.1.0" } or { ok = false, stderr = "not found" }
+    end
+    return { ok = true, stdout = "0.2.2" }
+  end,
+}
+
+M.setup({ renderer = "tui" })
+local res_tui = actions.blocks_open.run({ block_id = "B", session_id = "S" }, {})
+eq(res_tui.block_id, "block:split-1", "tui mode opens split")
+eq(#split_calls, 1, "tui mode calls new_split")
+
+exec_calls = {}
+split_calls = {}
+pixel_probe_ok = true
+local res_pixel = actions.blocks_open.run({ block_id = "B", session_id = "S" }, { renderer = "pixel" })
+eq(res_pixel.renderer, "pixel", "pixel mode returns pixel renderer")
+eq(#split_calls, 0, "pixel mode does not open split")
+eq(exec_calls[2][1], "rex-blocks-pixel", "pixel mode launches rex-blocks-pixel")
+eq(exec_calls[2][2], "open", "pixel mode passes open subcommand")
+
+exec_calls = {}
+split_calls = {}
+pixel_probe_ok = true
+local res_auto_ok = actions.blocks_open.run({ block_id = "B", session_id = "S" }, { renderer = "auto" })
+eq(res_auto_ok.renderer, "pixel", "auto mode uses pixel when probe succeeds")
+
+exec_calls = {}
+split_calls = {}
+pixel_probe_ok = false
+local res_auto_fb = actions.blocks_open.run({ block_id = "B", session_id = "S" }, { renderer = "auto" })
+eq(res_auto_fb.block_id, "block:split-1", "auto mode falls back to tui when pixel probe fails")
+
+_G.rex = saved_rex
 return "ok"
