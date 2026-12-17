@@ -21,7 +21,7 @@ amber install andrew-bierman/rex-blocks
 Add the plugin spec to `~/.config/rex/init.lua` (specify `main = "rex_blocks"` because the Lua module name differs from the repository name, and `build` so Amber installs the Rust sidecar into `$AMBER_PREFIX`):
 
 ```lua
-local amber = require("amber")
+local amber = dofile(os.getenv("HOME") .. "/.local/share/rex/amber/amber.lua")
 
 amber.setup({
   plugins = {
@@ -39,6 +39,8 @@ amber.setup({
 })
 ```
 
+If you installed Amber with Homebrew, replace the `dofile` path with the path printed by `brew info amber-rex` (for example `/opt/homebrew/opt/amber-rex/libexec/amber.lua`). If your `init.lua` already loads `amber` earlier, omit the `local amber = ...` line.
+
 <details>
 <summary>Alternative: install.sh</summary>
 
@@ -50,7 +52,7 @@ One command clones the latest release into `~/.config/rex/plugins/rex-blocks`, b
 curl -fsSL https://raw.githubusercontent.com/andrew-bierman/rex-blocks/main/install.sh | bash
 ```
 
-The repository is private, so this one-liner has not been verified end to end; from a clone, run `bash install.sh`. Re-running updates the plugin. Pin a version with `REF=v0.1.0 bash install.sh`, skip the Rust build with `NO_BUILD=1`, and use another Rex config directory with `REX_CONFIG_DIR=...`.
+From a local clone, you can also run `bash install.sh`. Re-running updates the plugin. Pin a version with `REF=v0.1.0 bash install.sh`, skip the Rust build with `NO_BUILD=1`, and use another Rex config directory with `REX_CONFIG_DIR=...`.
 
 </details>
 
