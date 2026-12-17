@@ -59,6 +59,11 @@
   * {
     box-sizing: border-box;
     border-color: var(--border);
+    scrollbar-width: none;
+  }
+
+  *::-webkit-scrollbar {
+    display: none;
   }
 
   html,
@@ -70,5 +75,10 @@
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    overflow-x: hidden;
   }
+}
+
+.blocks-container {
+  container-type: inline-size;
 }
