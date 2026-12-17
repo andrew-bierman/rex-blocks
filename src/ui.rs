@@ -24,26 +24,46 @@ pub struct View<'a> {
 const PREVIEW_LINES: usize = 2;
 
 pub fn draw(f: &mut Frame, app: &mut App, view: &View) {
+    let area = f.area();
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let head_h: u16 = if area.height < 4 { 0 } else { 1 };
+    let foot_h: u16 = if area.height < 6 {
+        0
+    } else if area.height < 10 {
+        1
+    } else if area.height < 14 {
+        2
+    } else {
+        4
+    };
     let [head, body, foot] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(head_h),
         Constraint::Fill(1),
-        Constraint::Length(4),
+        Constraint::Length(foot_h),
     ])
-    .areas(f.area());
-    f.render_widget(header(app, view), head);
+    .areas(area);
+    if head.height > 0 {
+        f.render_widget(header(app, view, head.width), head);
+    }
     let shown = if app.mode == Mode::ConfirmRerun {
         app.confirm_from
     } else {
         app.mode
     };
-    match shown {
-        Mode::Detail => detail(f, app, body),
-        _ => list(f, app, body, view),
+    if body.height > 0 {
+        match shown {
+            Mode::Detail => detail(f, app, body),
+            _ => list(f, app, body, view),
+        }
     }
-    f.render_widget(footer(app), foot);
+    if foot.height > 0 {
+        f.render_widget(footer(app, foot.width, foot.height), foot);
+    }
 }
 
-fn header<'a>(app: &mut App, view: &View) -> Paragraph<'a> {
+fn header<'a>(app: &mut App, view: &View, width: u16) -> Paragraph<'a> {
     let shown = app.visible().len();
     let mut spans = vec![
         Span::styled(" blocks ", Style::new().bold().reversed()),
@@ -65,10 +85,12 @@ fn header<'a>(app: &mut App, view: &View) -> Paragraph<'a> {
     if !app.query.is_empty() || app.mode == Mode::Search {
         spans.push(Span::styled(format!("/{}", app.query), Style::new().cyan()));
     }
-    spans.push(Span::styled(
-        format!("  {}", view.tail_note),
-        Style::new().dark_gray(),
-    ));
+    if width >= 60 && !view.tail_note.is_empty() {
+        spans.push(Span::styled(
+            format!("  {}", view.tail_note),
+            Style::new().dark_gray(),
+        ));
+    }
     for note in app.notes() {
         spans.push(Span::styled(format!("  {note}"), Style::new().yellow()));
     }
@@ -100,6 +122,7 @@ fn list(f: &mut Frame, app: &mut App, area: Rect, view: &View) {
         );
         return;
     }
+    let show_preview = area.height >= 10 && area.width >= 44;
     let now = now_secs();
     let items: Vec<ListItem> = vis
         .iter()
@@ -108,6 +131,8 @@ fn list(f: &mut Frame, app: &mut App, area: Rect, view: &View) {
                 &app.entries[i],
                 app.bookmarks.contains(&app.entries[i].id),
                 now,
+                area.width,
+                show_preview,
             )
         })
         .collect();
@@ -116,44 +141,82 @@ fn list(f: &mut Frame, app: &mut App, area: Rect, view: &View) {
     f.render_stateful_widget(list, area, &mut state);
 }
 
-fn item(e: &Entry, starred: bool, now: f64) -> ListItem<'static> {
+fn item(e: &Entry, starred: bool, now: f64, width: u16, show_preview: bool) -> ListItem<'static> {
     let (glyph, color) = match e.exit {
         Some(0) => ("✓".to_string(), Color::Green),
         Some(c) => (format!("✗{c}"), Color::Red),
         None if e.end.is_none() => ("…".to_string(), Color::Yellow),
         None => ("?".to_string(), Color::DarkGray),
     };
+    let w = width as usize;
+    let prefix_w = 2 + glyph.chars().count() + 1;
+    let agent_tag = if e.actor == Actor::Agent && w >= 28 {
+        "  [agent]"
+    } else if e.actor == Actor::Agent && w >= 20 {
+        " [a]"
+    } else {
+        ""
+    };
+    let cmd_budget = w.saturating_sub(prefix_w + agent_tag.chars().count());
+    let cmd_text = if cmd_budget == 0 {
+        String::new()
+    } else {
+        truncate_str(&e.cmd, cmd_budget)
+    };
     let mut l1 = vec![
         Span::styled(if starred { "★ " } else { "  " }, Style::new().yellow()),
         Span::styled(glyph, Style::new().fg(color).bold()),
         Span::raw(" "),
-        Span::styled(e.cmd.clone(), Style::new().bold()),
+        Span::styled(cmd_text, Style::new().bold()),
     ];
-    if e.actor == Actor::Agent {
-        l1.push(Span::styled("  [agent]", Style::new().cyan()));
+    if !agent_tag.is_empty() {
+        l1.push(Span::styled(agent_tag, Style::new().cyan()));
     }
-    let mut meta = vec![e.cwd.clone().unwrap_or_else(|| "?".into())];
+
+    let mut tail_parts = Vec::new();
     if let Some(d) = e.duration() {
-        meta.push(fmt_duration(d));
+        tail_parts.push(fmt_duration(d));
     }
-    meta.push(fmt_age(now - e.ts));
+    tail_parts.push(fmt_age(now - e.ts));
+    let tail = tail_parts.join(" · ");
+
+    let cwd_raw = e.cwd.as_deref().unwrap_or("?");
+    let indent_w = if w < 24 { 2 } else { 4 };
+    let indent = " ".repeat(indent_w);
+    let meta_line = if w < 20 {
+        truncate_str(&format!("{indent}{tail}"), w)
+    } else {
+        let fixed_w = indent_w + 3 + tail.chars().count();
+        let cwd_budget = w.saturating_sub(fixed_w);
+        if cwd_budget >= 3 {
+            let cwd = truncate_str(cwd_raw, cwd_budget);
+            format!("{indent}{cwd} · {tail}")
+        } else {
+            truncate_str(&format!("{indent}{tail}"), w)
+        }
+    };
+
     let mut lines = vec![
         Line::from(l1),
-        Line::styled(
-            format!("    {}", meta.join(" · ")),
-            Style::new().dark_gray(),
-        ),
+        Line::styled(meta_line, Style::new().dark_gray()),
     ];
-    if let Some(s) = &e.snippet {
+    if show_preview && let Some(s) = &e.snippet {
+        let preview_budget = w.saturating_sub(6);
         for l in s
             .lines()
             .filter(|l| !l.trim().is_empty())
             .take(PREVIEW_LINES)
         {
-            lines.push(Line::styled(format!("    │ {l}"), Style::new().dark_gray()));
+            let clipped = truncate_str(l, preview_budget);
+            lines.push(Line::styled(
+                format!("    │ {clipped}"),
+                Style::new().dark_gray(),
+            ));
         }
     }
-    lines.push(Line::raw(""));
+    if show_preview {
+        lines.push(Line::raw(""));
+    }
     ListItem::new(lines)
 }
 
@@ -175,7 +238,7 @@ fn detail(f: &mut Frame, app: &mut App, area: Rect) {
         Source::Snippet => "ledger snippet",
         Source::Live => "live capture (heuristic: sliced from pane scrollback)",
     };
-    let title = format!(" {} · {label} ", e.cmd);
+    let title = truncate_str(&format!(" {} · {label} ", e.cmd), area.width as usize);
     let block = Block::new().borders(Borders::TOP).title(title);
     let inner_h = block.inner(area).height as usize;
     let max = lines.len().saturating_sub(inner_h);
@@ -184,19 +247,51 @@ fn detail(f: &mut Frame, app: &mut App, area: Rect) {
     f.render_widget(
         Paragraph::new(text)
             .block(block)
+            .wrap(Wrap { trim: false })
             .scroll((app.scroll as u16, 0)),
         area,
     );
 }
 
-fn footer(app: &mut App) -> Paragraph<'static> {
+fn footer(app: &mut App, width: u16, height: u16) -> Paragraph<'static> {
+    let compact = width < 64;
     let hints = match app.mode {
-        Mode::Search => "type to filter · Enter keep · Esc clear".to_string(),
+        Mode::Search => {
+            if compact {
+                "type filter · Enter keep · Esc clear"
+            } else {
+                "type to filter · Enter keep · Esc clear"
+            }
+        }
         Mode::ConfirmRerun => {
             let (cmd, cwd) = app
                 .selected_entry()
-                .map(|e| (e.cmd.clone(), e.cwd.clone().unwrap_or_else(|| "unknown".into())))
+                .map(|e| {
+                    (
+                        e.cmd.clone(),
+                        e.cwd.clone().unwrap_or_else(|| "unknown".into()),
+                    )
+                })
                 .unwrap_or_default();
+            if height <= 1 {
+                let msg = truncate_str(
+                    &format!("Re-run `{cmd}`? y/Enter confirm · Esc cancel"),
+                    width as usize,
+                );
+                return Paragraph::new(Line::styled(msg, Style::new().yellow().bold()));
+            }
+            if height == 2 {
+                return Paragraph::new(vec![
+                    Line::styled(
+                        truncate_str(
+                            &format!("Re-run `{cmd}` in current dir ({cwd})?"),
+                            width as usize,
+                        ),
+                        Style::new().yellow().bold(),
+                    ),
+                    Line::raw("y/Enter confirm · any other key cancel"),
+                ]);
+            }
             return Paragraph::new(vec![
                 Line::styled(format!("Re-run `{cmd}` in the origin pane?"), Style::new().yellow().bold()),
                 Line::styled(
@@ -207,9 +302,50 @@ fn footer(app: &mut App) -> Paragraph<'static> {
             ])
             .wrap(Wrap { trim: true });
         }
-        Mode::Detail => "j/k scroll · Tab snippet/live · y copy output · Y copy cmd · r re-run · b star · o jump · Esc back · q quit".into(),
-        Mode::List => "j/k move · Enter expand · / search · f failed · a agent · m starred · y/Y copy · r re-run · b star · o jump · q quit".into(),
+        Mode::Detail => {
+            if compact {
+                "j/k scroll · Tab src · y/Y copy · r run · b star · Esc · q"
+            } else {
+                "j/k scroll · Tab snippet/live · y copy output · Y copy cmd · r re-run · b star · o jump · Esc back · q quit"
+            }
+        }
+        Mode::List => {
+            if compact {
+                "j/k · Enter · / search · f/a/m filter · y/Y · r · b · o · q"
+            } else {
+                "j/k move · Enter expand · / search · f failed · a agent · m starred · y/Y copy · r re-run · b star · o jump · q quit"
+            }
+        }
     };
+
+    if height <= 1 {
+        let line = if app.status.is_empty() {
+            Line::styled(
+                truncate_str(hints, width as usize),
+                Style::new().dark_gray(),
+            )
+        } else {
+            Line::styled(
+                truncate_str(&app.status, width as usize),
+                Style::new().add_modifier(Modifier::ITALIC),
+            )
+        };
+        return Paragraph::new(line);
+    }
+
+    if height == 2 {
+        return Paragraph::new(vec![
+            Line::styled(
+                truncate_str(&app.status, width as usize),
+                Style::new().add_modifier(Modifier::ITALIC),
+            ),
+            Line::styled(
+                truncate_str(hints, width as usize),
+                Style::new().dark_gray(),
+            ),
+        ]);
+    }
+
     Paragraph::new(vec![
         Line::styled(
             app.status.clone(),
@@ -218,6 +354,22 @@ fn footer(app: &mut App) -> Paragraph<'static> {
         Line::styled(hints, Style::new().dark_gray()),
     ])
     .wrap(Wrap { trim: true })
+}
+
+fn truncate_str(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_string();
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let mut out: String = s.chars().take(max_chars - 1).collect();
+    out.push('…');
+    out
 }
 
 fn short(id: &str) -> String {
@@ -285,5 +437,96 @@ mod tests {
         app.skipped = 2;
         let unreadable = empty_message(&app, p, true);
         assert!(unreadable.contains("No readable commands for this pane"));
+    }
+
+    fn sample_app() -> App {
+        let mut app = App::new(Default::default());
+        app.push(vec![Entry {
+            id: "1".into(),
+            ts: now_secs() - 15.0,
+            end: Some(now_secs() - 14.5),
+            exit: Some(0),
+            cwd: Some("/Users/andrew/Code/very/long/project/directory/path".into()),
+            cmd: "cargo test --workspace --all-targets --locked -- --nocapture".into(),
+            host: None,
+            session: None,
+            block: "b1".into(),
+            actor: Actor::Agent,
+            snippet: Some("line one of output\nline two of output\nline three".into()),
+            snippet_truncated: false,
+            cmd_truncated: false,
+        }]);
+        app
+    }
+
+    fn render_text(app: &mut App, width: u16, height: u16) -> String {
+        use ratatui::{Terminal, backend::TestBackend};
+        let backend = TestBackend::new(width, height);
+        let mut term = Terminal::new(backend).unwrap();
+        let view = View {
+            origin: "pane:01a20c08-8af6",
+            tail_note: "tailing live",
+            ledger_path: Path::new("/nonexistent/ledger.jsonl"),
+            ledger_exists: true,
+        };
+        term.draw(|f| draw(f, app, &view)).unwrap();
+        let buf = term.backend().buffer().clone();
+        (0..height)
+            .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn narrow_short_pane_adapts_header_list_and_footer() {
+        let mut app = sample_app();
+        app.filters.failed = false;
+        let out = render_text(&mut app, 36, 10);
+        // Header omits tail_note on < 60 cols
+        assert!(!out.contains("tailing live"));
+        assert!(out.contains("blocks"));
+        // Preview lines omitted when width < 44
+        assert!(!out.contains("│ line one"));
+        // Long command and cwd are truncated with ellipsis
+        assert!(out.contains('…'));
+        // Compact footer on < 64 cols
+        assert!(out.contains("j/k · Enter"));
+    }
+
+    #[test]
+    fn wide_pane_shows_tail_note_preview_and_full_footer() {
+        let mut app = sample_app();
+        let out = render_text(&mut app, 100, 30);
+        assert!(out.contains("tailing live"));
+        assert!(out.contains("│ line one of output"));
+        assert!(out.contains("j/k move · Enter expand"));
+    }
+
+    #[test]
+    fn detail_mode_wraps_output_and_truncates_title_on_narrow_pane() {
+        let mut app = sample_app();
+        app.mode = Mode::Detail;
+        let out = render_text(&mut app, 36, 10);
+        assert!(out.contains('…'));
+        assert!(out.contains("line one of output"));
+    }
+
+    #[test]
+    fn micro_panes_render_without_panics_or_underflow() {
+        let mut app = sample_app();
+        // 20x5: height < 6 hides footer, header still visible, body gets 4 rows
+        let out_20x5 = render_text(&mut app, 20, 5);
+        assert!(out_20x5.contains("blocks"));
+        assert!(!out_20x5.contains("j/k"));
+
+        // 16x4: width < 20 safe without underflow, footer hidden
+        let out_16x4 = render_text(&mut app, 16, 4);
+        assert!(out_16x4.contains("blocks"));
+        assert!(!out_16x4.contains("j/k"));
+
+        // 16x3: height < 4 hides header and footer so list/detail keeps all rows
+        let out_16x3 = render_text(&mut app, 16, 3);
+        assert!(!out_16x3.contains("blocks"));
+        assert!(out_16x3.contains("cargo"));
     }
 }

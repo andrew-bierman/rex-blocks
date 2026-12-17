@@ -111,8 +111,8 @@ export function BlocksApp() {
   };
 
   return (
-    <div className="min-h-screen flex flex-col bg-canvas text-foreground">
-      <header className="sticky top-0 z-20 bg-canvas border-b border-hairline px-2.5 py-2 sm:px-3.5 flex flex-col gap-2">
+    <div className="blocks-container min-h-screen flex flex-col bg-canvas text-foreground overflow-x-hidden">
+      <header className="sticky top-0 [@media(max-height:160px)]:static z-20 bg-canvas border-b border-hairline p-2 @[420px]:px-3.5 @[420px]:py-2.5 [@media(max-height:160px)]:py-1 flex flex-col gap-1.5 @[420px]:gap-2 [@media(max-height:160px)]:gap-1">
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
             <TerminalSquareIcon className="size-4 text-accent shrink-0" />
@@ -120,11 +120,11 @@ export function BlocksApp() {
               Rex Blocks
             </h1>
             {snapshot?.origin && (
-              <span className="hidden sm:inline-flex items-center rounded-[4px] border border-hairline bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-muted truncate max-w-[180px]">
+              <span className="hidden @[420px]:inline-flex items-center rounded-[4px] border border-hairline bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-muted truncate max-w-[180px]">
                 {snapshot.origin}
               </span>
             )}
-            <span className="inline-flex items-center rounded-[4px] border border-hairline bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-muted tabular-nums shrink-0">
+            <span className="hidden @[260px]:inline-flex items-center rounded-[4px] border border-hairline bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-muted tabular-nums shrink-0">
               {visibleBlocks.length}
               {snapshot ? `/${snapshot.blocks.length}` : ""}
             </span>
@@ -135,25 +135,26 @@ export function BlocksApp() {
               type="button"
               onClick={toggleAll}
               title={defaultExpanded ? "Collapse all" : "Expand all"}
-              className="inline-flex items-center gap-1 rounded-ui border border-hairline bg-surface hover:bg-surface-hover px-2 py-1 text-[11px] font-medium text-foreground transition-colors cursor-pointer whitespace-nowrap"
+              aria-label={defaultExpanded ? "Collapse all" : "Expand all"}
+              className="inline-flex items-center gap-1 rounded-ui border border-hairline bg-surface hover:bg-surface-hover px-1.5 @[420px]:px-2 py-1 text-[11px] font-medium text-foreground transition-colors cursor-pointer whitespace-nowrap"
             >
               {defaultExpanded ? (
                 <>
                   <ChevronsDownUpIcon className="size-3.5" />
-                  <span className="hidden xs:inline sm:inline">Collapse All</span>
+                  <span className="hidden @[420px]:inline">Collapse All</span>
                 </>
               ) : (
                 <>
                   <ChevronsUpDownIcon className="size-3.5" />
-                  <span className="hidden xs:inline sm:inline">Expand All</span>
+                  <span className="hidden @[420px]:inline">Expand All</span>
                 </>
               )}
             </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="relative flex-1 min-w-[160px]">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0 w-full">
+          <div className="relative flex-1 min-w-0 basis-full @[420px]:basis-auto @[420px]:min-w-[160px]">
             <SearchIcon className="size-3.5 text-muted absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
@@ -174,7 +175,7 @@ export function BlocksApp() {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1 min-w-0">
             {FILTER_OPTIONS.map((opt) => {
               const active = filter === opt.id;
               return (
@@ -183,7 +184,7 @@ export function BlocksApp() {
                   type="button"
                   onClick={() => setFilter(opt.id)}
                   className={cn(
-                    "rounded-ui border px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
+                    "rounded-ui border px-1.5 @[260px]:px-2 py-0.5 @[260px]:py-1 text-[10.5px] @[260px]:text-[11px] font-medium transition-colors cursor-pointer",
                     active
                       ? "border-accent bg-accent text-accent-fg"
                       : "border-hairline bg-surface hover:bg-surface-hover text-foreground",
@@ -197,7 +198,7 @@ export function BlocksApp() {
         </div>
       </header>
 
-      <div className="flex-1 flex flex-col gap-2 px-2.5 py-2.5 sm:px-3.5 sm:py-3">
+      <div className="flex-1 flex flex-col gap-2 p-2 @[420px]:px-3.5 @[420px]:py-3 min-w-0">
         {error && (
           <div className="rounded-ui border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger">
             {error}
