@@ -2,29 +2,21 @@ import { useEffect, useMemo, useState } from "react";
 import {
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
-  PaletteIcon,
   SearchIcon,
   TerminalSquareIcon,
   XIcon,
 } from "lucide-react";
 import { filterBlocks, resolveAuthToken } from "../blocks-state";
-import {
-  applyTheme,
-  parseThemeParams,
-  THEME_PRESET_LIST,
-  type ThemePresetId,
-} from "../lib/theme";
+import { applyTheme, parseThemeParams } from "../lib/theme";
 import { cn } from "../lib/utils";
 import type { BlocksSnapshot, FilterMode } from "../types";
 import { BlockCard } from "./BlockCard";
 
 function useBlocksTheme() {
   const [initialParams] = useState(() => parseThemeParams());
-  const [preset, setPreset] = useState<ThemePresetId>(
-    initialParams.themePreset ?? "auto",
-  );
 
   useEffect(() => {
+    const preset = initialParams.themePreset ?? "auto";
     const media = window.matchMedia("(prefers-color-scheme: dark)");
     const sync = () => {
       applyTheme(preset, initialParams.terminalTheme, {
@@ -35,13 +27,7 @@ function useBlocksTheme() {
     sync();
     media.addEventListener("change", sync);
     return () => media.removeEventListener("change", sync);
-  }, [preset, initialParams.terminalTheme]);
-
-  return {
-    preset,
-    setPreset,
-    hasTerminalTheme: initialParams.terminalTheme !== null,
-  };
+  }, [initialParams.themePreset, initialParams.terminalTheme]);
 }
 
 const FILTER_OPTIONS: { id: FilterMode; label: string }[] = [
@@ -52,7 +38,7 @@ const FILTER_OPTIONS: { id: FilterMode; label: string }[] = [
 ];
 
 export function BlocksApp() {
-  const { preset: themePreset, setPreset: setThemePreset, hasTerminalTheme } = useBlocksTheme();
+  useBlocksTheme();
   const [snapshot, setSnapshot] = useState<BlocksSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<FilterMode>("all");
@@ -163,22 +149,6 @@ export function BlocksApp() {
                 </>
               )}
             </button>
-
-            <label className="inline-flex items-center gap-1 rounded-ui border border-hairline bg-surface hover:bg-surface-hover px-1.5 py-1 text-[11px] font-medium text-foreground transition-colors">
-              <PaletteIcon className="size-3.5 text-muted shrink-0" />
-              <select
-                aria-label="Theme"
-                value={themePreset}
-                onChange={(e) => setThemePreset(e.target.value as ThemePresetId)}
-                className="bg-transparent text-[11px] font-medium text-foreground outline-none cursor-pointer pr-0.5"
-              >
-                {THEME_PRESET_LIST.map((p) => (
-                  <option key={p.id} value={p.id} className="bg-surface text-foreground">
-                    {p.id === "auto" && hasTerminalTheme ? "Auto (Terminal)" : p.label}
-                  </option>
-                ))}
-              </select>
-            </label>
           </div>
         </div>
 
