@@ -2,15 +2,13 @@
 
 Warp-style command blocks for [Rex](https://www.superlogical.com/rex/docs/), shown in a small terminal UI next to the pane they describe.
 
-The installer skips the misversioned v0.2.0 release (Cargo 0.1.0) by default. While that exact tag is newest, it selects [the verified build](https://github.com/andrew-bierman/rex-blocks/commit/a7a9bb2ccb8e4044b0db54d5be6b8411267826e4). Explicit `REF` pins still take precedence.
-
 ## Why
 
 Rex draws its own panes and plugins cannot draw into them. To browse a pane's command history as blocks (command, cwd, exit code, duration, output), the view has to be its own program in a split. rex-blocks is that program. It reads command history from [rex-ledger](https://github.com/andrew-bierman/rex-ledger).
 
 ## Install
 
-Use Linux with Rex `1.0.1+` (API revision `>= 31`; Amber's CLI requires Rex API revision `>= 18`), Git, and [mise](https://mise.jdx.dev) for the pinned Rust toolchain. Install [rex-ledger](https://github.com/andrew-bierman/rex-ledger) and enable its shell hook to record the commands you want to browse.
+Use Linux with Rex `1.0.1+`, Git, and [mise](https://mise.jdx.dev) for the pinned Rust toolchain. Install [rex-ledger](https://github.com/andrew-bierman/rex-ledger) and enable its shell hook to record the commands you want to browse.
 
 Install with [Amber](https://github.com/rawnly/amber) (recommended):
 
@@ -28,7 +26,7 @@ amber.setup({
     {
       "andrew-bierman/rex-blocks",
       main = "rex_blocks",
-      -- version = "^0.2.0",
+      -- version = "^0.4.0",
       build = 'cargo build --release --locked && mkdir -p "$AMBER_PREFIX/bin" && cp target/release/rex-blocks "$AMBER_PREFIX/bin/rex-blocks"',
       opts = {
         ledger = "~/.local/share/rex-ledger",
