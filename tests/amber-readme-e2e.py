@@ -131,9 +131,10 @@ def test_amber_readme_snippet(repo_root: Path, root: Path, rex_bin: str):
         "GIT_TERMINAL_PROMPT": "0",
         "CARGO_BUILD_JOBS": os.environ.get("CARGO_BUILD_JOBS", "3"),
     }
-    for key in ("RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CARGO_HOME"):
-        if key in os.environ:
-            env[key] = os.environ[key]
+    env["RUSTUP_HOME"] = os.environ.get("RUSTUP_HOME", str(Path.home() / ".rustup"))
+    env["CARGO_HOME"] = os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))
+    if "RUSTUP_TOOLCHAIN" in os.environ:
+        env["RUSTUP_TOOLCHAIN"] = os.environ["RUSTUP_TOOLCHAIN"]
 
     for name in ("CONFIG", "CACHE", "DATA", "STATE", "RUNTIME"):
         d = root / name.lower()
