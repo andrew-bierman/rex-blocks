@@ -216,7 +216,6 @@ Known limits:
 - [rex-ledger](https://github.com/andrew-bierman/rex-ledger): records every command with cwd, exit code and duration. rex-blocks reads its data.
 - [rex-composer](https://github.com/andrew-bierman/rex-composer): a multi-line command composer in a split below your pane.
 - [rex-status](https://github.com/andrew-bierman/rex-status): progress, blocked and done markers for long-running tools in your Rex tab.
-- [rex-broadcast](https://github.com/andrew-bierman/rex-broadcast): send text or a command to several panes at once.
 - [rex-worktree-ops](https://github.com/andrew-bierman/rex-worktree-ops): per-worktree runtime isolation (ports, databases) for Rex.
 - [rex-fleet](https://github.com/andrew-bierman/rex-fleet): run one command on many Rex hosts and report each result.
 - [rex-markdown](https://github.com/andrew-bierman/rex-markdown): read your repo's Markdown in a pane and watch it update.
