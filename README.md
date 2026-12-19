@@ -10,10 +10,6 @@ Linux, Rex `1.0.1+`, Git and [mise](https://mise.jdx.dev) (for the Rust toolchai
 
 Install with [Amber](https://github.com/rawnly/amber) (recommended):
 
-```sh
-amber install andrew-bierman/rex-blocks
-```
-
 Add the plugin spec to `~/.config/rex/init.lua` (`main = "rex_blocks"` is required):
 
 ```lua
@@ -36,6 +32,14 @@ amber.setup({
 ```
 
 If you installed Amber with Homebrew, replace the `dofile` path with the path printed by `brew info amber-rex` (for example `/opt/homebrew/opt/amber-rex/libexec/amber.lua`). If your `init.lua` already loads `amber` earlier, omit the `local amber = ...` line.
+
+Then reload Rex so Amber sees the declared plugin, install it, and verify the config:
+
+```sh
+rex config reload
+amber install andrew-bierman/rex-blocks
+rex config check
+```
 
 <details>
 <summary>Alternative: install.sh or manual install</summary>
