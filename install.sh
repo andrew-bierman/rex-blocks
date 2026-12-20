@@ -87,12 +87,8 @@ require("rex_blocks").setup{
 }
 LUA
 
-  if command -v rex >/dev/null && [ "$CONFIG_DIR" = "$HOME/.config/rex" ]; then
-    echo "==> rex config check"
-    rex config check >/dev/null || { echo "rex config check failed; run it manually" >&2; exit 1; }
-    echo "    ok."
-  fi
-  echo "Next: rex config reload"
+  # Checking the config here would check it before the snippet is added. Print the order instead.
+  echo "Next: rex config reload && rex config check"
 }
 
 main "$@"
