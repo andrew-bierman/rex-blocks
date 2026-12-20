@@ -21,7 +21,7 @@ amber.setup({
       "andrew-bierman/rex-blocks",
       main = "rex_blocks",
       -- version = "^0.4.0",
-      build = 'cargo build --release --locked && mkdir -p "$AMBER_PREFIX/bin" && cp target/release/rex-blocks "$AMBER_PREFIX/bin/rex-blocks"',
+      build = 'cargo build --release --locked && mkdir -p "$AMBER_PREFIX/bin" && cp "${CARGO_TARGET_DIR:-target}/release/rex-blocks" "$AMBER_PREFIX/bin/rex-blocks"',
       opts = {
         ledger = "~/.local/share/rex-ledger",
         bind   = "ctrl+b>B",   -- optional
