@@ -6,7 +6,7 @@ Rex plugins cannot draw into Rex's own panes, so the view is a small terminal UI
 
 ## Install
 
-Linux, Rex `1.0.1+`, Git and [mise](https://mise.jdx.dev) (for the Rust toolchain). Install [rex-ledger](https://github.com/andrew-bierman/rex-ledger) first and turn on its shell hook.
+Linux, Rex `1.0.1+`, Git and [rustup](https://rustup.rs) or [mise](https://mise.jdx.dev). `rust-toolchain.toml` pins Rust 1.96.1, so rustup selects it without a default toolchain. Install [rex-ledger](https://github.com/andrew-bierman/rex-ledger) first and turn on its shell hook.
 
 Install with [Amber](https://github.com/rawnly/amber) (recommended):
 
