@@ -69,12 +69,12 @@ function jsonResponse(
   });
 }
 
-function snapshotSignature(snap: LedgerSnapshot): string {
-  const last = snap.blocks.length > 0 ? snap.blocks[snap.blocks.length - 1] : null;
-  const lastKey = last
-    ? `${last.id}:${last.exit ?? ""}:${last.end ?? ""}:${last.snippet?.length ?? 0}`
-    : "none";
-  return `${snap.blocks.length}|${snap.skipped}|${snap.olderHistoryNotLoaded}|${lastKey}`;
+// Covers every block: a row that completes an earlier block (same id, now with
+// an exit) changes neither the count nor the last block, and clients would
+// keep showing it as running.
+export function snapshotSignature(snap: LedgerSnapshot): string {
+  const digest = crypto.createHash("sha1").update(JSON.stringify(snap.blocks)).digest("hex");
+  return `${snap.blocks.length}|${snap.skipped}|${snap.olderHistoryNotLoaded}|${digest}`;
 }
 
 export async function startBlocksServer(options: BlocksServerOptions): Promise<BlocksServer> {

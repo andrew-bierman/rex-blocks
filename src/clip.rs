@@ -51,19 +51,27 @@ fn wl_copy(text: &str) -> Result<()> {
 }
 
 fn wl_copy_with(bin: &str, text: &str) -> Result<()> {
+    // stdout/stderr are discarded, not inherited: anything the child printed
+    // would land on the TUI's alternate screen. Null rather than piped because
+    // wl-copy forks a daemon that would hold a pipe open.
     let mut child = Command::new(bin)
         .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .spawn()
         .with_context(|| format!("run {bin}"))?;
-    child
+    // Reap the child even when the write fails (it exited early: EPIPE),
+    // otherwise it stays a zombie for the life of the sidecar.
+    let written = child
         .stdin
         .take()
-        .context("wl-copy stdin")?
-        .write_all(text.as_bytes())?;
+        .context("wl-copy stdin")
+        .and_then(|mut stdin| Ok(stdin.write_all(text.as_bytes())?));
     let status = child.wait()?;
     if !status.success() {
         bail!("{bin} exited with {status}");
     }
+    written.with_context(|| format!("write to {bin}"))?;
     Ok(())
 }
 
@@ -95,5 +103,14 @@ mod tests {
         assert!(wl_copy_with("definitely-missing-wl-copy-bin", "hi").is_err());
         #[cfg(unix)]
         assert!(wl_copy_with("/usr/bin/false", "hi").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn child_that_exits_before_reading_reports_its_status_not_a_broken_pipe() {
+        // Larger than a pipe buffer, so the write itself fails with EPIPE.
+        let e = wl_copy_with("false", &"x".repeat(MAX_BYTES)).unwrap_err();
+        assert!(e.to_string().contains("exited with"), "{e}");
+        assert!(wl_copy_with("true", "hi").is_ok());
     }
 }

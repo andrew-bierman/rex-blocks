@@ -145,8 +145,8 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
         >
           <button
             type="button"
-            title="Copy command"
-            aria-label="Copy command"
+            title={block.cmdTruncated ? "Copy command (cut short by the ledger: incomplete)" : "Copy command"}
+            aria-label={block.cmdTruncated ? "Copy incomplete command" : "Copy command"}
             onClick={() => void copyText(block.cmd, "cmd")}
             className="inline-flex items-center gap-1 rounded-[4px] border border-hairline bg-canvas hover:bg-surface-hover px-1.5 py-1 text-[10.5px] font-medium text-foreground transition-colors cursor-pointer"
           >
@@ -155,7 +155,7 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
             ) : (
               <CopyIcon className="size-3 text-muted" />
             )}
-            <span className="hidden @[420px]:inline">Cmd</span>
+            <span className="hidden @[420px]:inline">{block.cmdTruncated ? "Cmd (cut)" : "Cmd"}</span>
           </button>
 
           {hasSnippet && (

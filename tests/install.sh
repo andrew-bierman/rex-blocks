@@ -22,6 +22,10 @@ out1="$(run)"; out2="$(run)"
 [ "$out1" = "$out2" ] || { diff <(printf %s "$out1") <(printf %s "$out2") >&2 || true; fail "re-run output differs (not idempotent)"; }
 grep -q 'rex-ledger is not installed' <<<"$out1" || fail "missing rex-ledger warning"
 grep -q 'rex_blocks").setup' <<<"$out1" || fail "snippet not printed"
+grep -qF "package.path = \"$CFG/plugins/rex-blocks/lua/?.lua;\"" <<<"$out1" || fail "snippet ignores REX_CONFIG_DIR"
+# Default location: the snippet stays portable through os.getenv("HOME").
+outd="$(HOME="$T/homed" REPO_URL="$ROOT" REF="$REV" NO_BUILD=1 bash "$ROOT/install.sh" 2>&1)"
+grep -qF 'package.path = "" .. os.getenv("HOME") .. "/.config/rex/plugins/rex-blocks/lua/?.lua;" .. package.path' <<<"$outd" || fail "default snippet changed"
 grep -q 'is not on PATH' <<<"$out1" || fail "missing PATH warning"
 grep -qx 'Next: rex config reload && rex config check' <<<"$out1" || fail "missing next step"
 mkdir -p "$CFG/plugins/rex-ledger"
@@ -46,6 +50,10 @@ inst env REF=main
 echo w > "$UP/f"; g commit -qam four
 inst env REF=main
 [ "$(head_of)" = "$(g rev-parse main)" ] || fail "branch REF: re-run did not pick up new commit"
+# A tag re-pointed upstream is followed instead of aborting the fetch.
+g tag -f v0.2.0 main >/dev/null
+inst env -u REF || fail "re-run failed after an upstream tag moved"
+[ "$(head_of)" = "$(g rev-parse main)" ] || fail "moved tag: not on the new commit"
 
 # Piped into bash (curl | bash style), including --help.
 C3="$T/cfg3"; mkdir -p "$C3"

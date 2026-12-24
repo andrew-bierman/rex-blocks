@@ -11,7 +11,7 @@ Actions (registered by the Lua side):
 
 Run one from the CLI with `rex do blocks_open -s SESSION -b BLOCK`.
 
-Sidecar flags: `rex-blocks --origin BLOCK --session SESSION [--ledger PATH] [--capture-format text|vt|html] [--wl-copy] [--rex PATH]`. `--list [--failed] [--agent]` prints blocks as tab-separated text and exits. `REX_BLOCKS_ORIGIN`, `REX_SESSION`, `REX_BLOCKS_LEDGER` and `REX_BLOCKS_REX` are read as defaults.
+Sidecar flags: `rex-blocks --origin BLOCK --session SESSION [--ledger PATH] [--capture-format text|vt|html] [--wl-copy] [--rex PATH]`. `--list [--failed] [--agent] [--limit N]` prints blocks as tab-separated text and exits; control characters in the command and directory columns are escaped (`\n`, `\t`, `\u{1b}`) so each block is one row. `--list --json` prints one JSON object per line and leaves out commands that are unsafe to type (control characters, or cut by the hook). `--failed`, `--agent`, `--json` and `--limit` are errors without `--list`. `--type-command=CMD` types CMD at the origin pane's prompt without Enter and exits. `REX_BLOCKS_ORIGIN`, `REX_SESSION`, `REX_BLOCKS_LEDGER` and `REX_BLOCKS_REX` are read as defaults.
 
 ### List without a split
 
@@ -24,18 +24,20 @@ rex-blocks --list --origin block:01-origin --session session:01 --ledger fixture
 
 | Key | List | Expanded block |
 | --- | --- | --- |
-| `j` `k` / arrows, `g` `G`, PgUp/PgDn | move | scroll |
+| `j` `k` / arrows, `g` `G`, Home/End, PgUp/PgDn | move | scroll (`Space` also pages down) |
 | `Enter` `l` / `Esc` `h` | expand | back |
 | `Tab` | | switch ledger snippet / live capture |
 | `/` | fuzzy filter (Enter keeps, Esc clears) | |
 | `f` `a` `m` | toggle failed / agent / starred only | |
 | `b` | star / unstar | same |
 | `y` / `Y` | copy output / copy command | same |
-| `r` | re-run in origin pane (asks `y` or Enter) | same |
+| `r` | re-run in origin pane (asks `y` or Enter; any other key cancels) | same |
 | `o` | focus origin pane, stay open | same |
 | `q` | quit and focus origin pane | same |
 
-Stars are stored in `~/.local/share/rex-blocks/bookmarks.json`.
+`/`, `f`, `a` and `m` work in the list only. An expanded block and an open re-run prompt stay on their block when new commands arrive; the list follows the newest block while it is selected. `Ctrl+C` quits from anywhere.
+
+Stars are stored in `~/.local/share/rex-blocks/bookmarks.json`, shared by every open sidecar.
 
 ## Configuration
 

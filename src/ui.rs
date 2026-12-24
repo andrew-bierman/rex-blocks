@@ -29,8 +29,11 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &View) {
         return;
     }
     let head_h: u16 = if area.height < 4 { 0 } else { 1 };
+    // The re-run prompt and status messages exist only in the footer, so a
+    // short pane gives up a body row for them instead of hiding them.
+    let must_show = app.mode == Mode::ConfirmRerun || !app.status.is_empty();
     let foot_h: u16 = if area.height < 6 {
-        0
+        u16::from(must_show && area.height >= 2)
     } else if area.height < 10 {
         1
     } else if area.height < 14 {
@@ -85,14 +88,15 @@ fn header<'a>(app: &mut App, view: &View, width: u16) -> Paragraph<'a> {
     if !app.query.is_empty() || app.mode == Mode::Search {
         spans.push(Span::styled(format!("/{}", app.query), Style::new().cyan()));
     }
+    // Warnings first: the ledger path is long and would push them off the edge.
+    for note in app.notes() {
+        spans.push(Span::styled(format!("  {note}"), Style::new().yellow()));
+    }
     if width >= 60 && !view.tail_note.is_empty() {
         spans.push(Span::styled(
             format!("  {}", view.tail_note),
             Style::new().dark_gray(),
         ));
-    }
-    for note in app.notes() {
-        spans.push(Span::styled(format!("  {note}"), Style::new().yellow()));
     }
     Paragraph::new(Line::from(spans))
 }
@@ -240,17 +244,41 @@ fn detail(f: &mut Frame, app: &mut App, area: Rect) {
     };
     let title = truncate_str(&format!(" {} · {label} ", e.cmd), area.width as usize);
     let block = Block::new().borders(Borders::TOP).title(title);
-    let inner_h = block.inner(area).height as usize;
-    let max = lines.len().saturating_sub(inner_h);
+    let inner = block.inner(area);
+    let inner_h = inner.height as usize;
+    // Wrap here and draw only the window. Letting the widget wrap would make
+    // `scroll` count rows this code cannot see (the end of long lines was
+    // unreachable) and its offset is a u16, which a long capture overflows.
+    let rows: Vec<&str> = lines
+        .iter()
+        .flat_map(|l| wrap_rows(l, inner.width as usize))
+        .collect();
+    let max = rows.len().saturating_sub(inner_h);
     app.scroll = app.scroll.min(max);
-    let text: Vec<Line> = lines.into_iter().map(Line::raw).collect();
-    f.render_widget(
-        Paragraph::new(text)
-            .block(block)
-            .wrap(Wrap { trim: false })
-            .scroll((app.scroll as u16, 0)),
-        area,
-    );
+    let text: Vec<Line> = rows[app.scroll..(app.scroll + inner_h).min(rows.len())]
+        .iter()
+        .map(|r| Line::raw(*r))
+        .collect();
+    f.render_widget(Paragraph::new(text).block(block), area);
+}
+
+/// Split one line into rows at most `width` terminal columns wide (hard wrap,
+/// as a terminal does). An empty line is one empty row.
+fn wrap_rows(line: &str, width: usize) -> Vec<&str> {
+    let width = width.max(1);
+    let mut rows = Vec::new();
+    let (mut start, mut cols) = (0, 0);
+    let mut buf = [0u8; 4];
+    for (i, c) in line.char_indices() {
+        let w = Span::raw(&*c.encode_utf8(&mut buf)).width();
+        if cols + w > width && i > start {
+            rows.push(&line[start..i]);
+            (start, cols) = (i, 0);
+        }
+        cols += w;
+    }
+    rows.push(&line[start..]);
+    rows
 }
 
 fn footer(app: &mut App, width: u16, height: u16) -> Paragraph<'static> {
@@ -265,13 +293,9 @@ fn footer(app: &mut App, width: u16, height: u16) -> Paragraph<'static> {
         }
         Mode::ConfirmRerun => {
             let (cmd, cwd) = app
-                .selected_entry()
-                .map(|e| {
-                    (
-                        e.cmd.clone(),
-                        e.cwd.clone().unwrap_or_else(|| "unknown".into()),
-                    )
-                })
+                .pending_rerun
+                .clone()
+                .map(|(cmd, cwd)| (cmd, cwd.unwrap_or_else(|| "unknown".into())))
                 .unwrap_or_default();
             if height <= 1 {
                 let msg = truncate_str(
@@ -385,12 +409,14 @@ fn now_secs() -> f64 {
 }
 
 pub fn fmt_duration(s: f64) -> String {
-    if s < 1.0 {
+    // Thresholds sit where the rounded text would tip over ("1000ms", "60.0s").
+    if s < 0.9995 {
         format!("{:.0}ms", s * 1000.0)
-    } else if s < 60.0 {
+    } else if s < 59.95 {
         format!("{s:.1}s")
     } else {
-        format!("{}m{:02}s", s as u64 / 60, s as u64 % 60)
+        let s = s.round() as u64;
+        format!("{}m{:02}s", s / 60, s % 60)
     }
 }
 
@@ -413,6 +439,10 @@ mod tests {
         assert_eq!(fmt_duration(0.2), "200ms");
         assert_eq!(fmt_duration(4.54), "4.5s");
         assert_eq!(fmt_duration(125.0), "2m05s");
+        assert_eq!(fmt_duration(0.9996), "1.0s");
+        assert_eq!(fmt_duration(59.96), "1m00s");
+        assert_eq!(fmt_age(-5.0), "0s ago");
+        assert_eq!(fmt_age(86400.0), "1d ago");
         assert_eq!(fmt_age(30.0), "30s ago");
         assert_eq!(fmt_age(7300.0), "2h ago");
     }
@@ -460,12 +490,16 @@ mod tests {
     }
 
     fn render_text(app: &mut App, width: u16, height: u16) -> String {
+        render_with(app, width, height, "tailing live")
+    }
+
+    fn render_with(app: &mut App, width: u16, height: u16, tail_note: &str) -> String {
         use ratatui::{Terminal, backend::TestBackend};
         let backend = TestBackend::new(width, height);
         let mut term = Terminal::new(backend).unwrap();
         let view = View {
             origin: "pane:01a20c08-8af6",
-            tail_note: "tailing live",
+            tail_note,
             ledger_path: Path::new("/nonexistent/ledger.jsonl"),
             ledger_exists: true,
         };
@@ -528,5 +562,84 @@ mod tests {
         let out_16x3 = render_text(&mut app, 16, 3);
         assert!(!out_16x3.contains("blocks"));
         assert!(out_16x3.contains("cargo"));
+    }
+
+    fn press(app: &mut App, c: char) {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        app.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+    }
+
+    #[test]
+    fn rerun_prompt_and_status_are_shown_even_on_panes_too_short_for_a_footer() {
+        let mut app = sample_app();
+        press(&mut app, 'r');
+        assert_eq!(app.mode, Mode::ConfirmRerun);
+        // Without the prompt, the next Enter would run a command unannounced.
+        for (w, h) in [(40, 5), (40, 3), (20, 2)] {
+            let out = render_text(&mut app, w, h);
+            assert!(out.contains("Re-run"), "{w}x{h}:\n{out}");
+        }
+        press(&mut app, 'n');
+        let out = render_text(&mut app, 40, 5);
+        assert!(out.contains("re-run cancelled"), "{out}");
+        // The next key clears the status and the row goes back to the list.
+        press(&mut app, 'k');
+        assert!(!render_text(&mut app, 40, 5).contains("re-run cancelled"));
+    }
+
+    #[test]
+    fn rerun_prompt_names_the_pinned_command_not_the_current_selection() {
+        let mut app = sample_app();
+        press(&mut app, 'r');
+        app.selected = 99;
+        let out = render_text(&mut app, 100, 30);
+        assert!(out.contains("Re-run `cargo test --workspace"), "{out}");
+    }
+
+    #[test]
+    fn detail_scrolls_to_the_end_of_wrapped_output() {
+        let mut app = sample_app();
+        app.entries[0].snippet = Some(format!("{}END\nlast line", "x".repeat(400)));
+        app.mode = Mode::Detail;
+        let top = render_text(&mut app, 36, 10);
+        assert!(top.contains("xxxx") && !top.contains("END"), "{top}");
+        app.scroll = usize::MAX;
+        let out = render_text(&mut app, 36, 10);
+        assert!(out.contains("END") && out.contains("last line"), "{out}");
+        // 400 x + END = 12 rows of 36, plus "last line"; 10 rows less header,
+        // two footer rows and the title leave 6 for output.
+        assert_eq!(app.scroll, 13 - 6);
+    }
+
+    #[test]
+    fn detail_scroll_is_not_limited_to_u16_rows() {
+        let mut app = sample_app();
+        let text: Vec<String> = (0..70_000).map(|i| format!("row{i}")).collect();
+        app.entries[0].snippet = Some(text.join("\n"));
+        app.mode = Mode::Detail;
+        app.scroll = usize::MAX;
+        let out = render_text(&mut app, 36, 10);
+        assert!(out.contains("row69999"), "{out}");
+    }
+
+    #[test]
+    fn wrap_rows_counts_columns_not_chars() {
+        assert_eq!(wrap_rows("", 5), [""]);
+        assert_eq!(wrap_rows("abcdef", 3), ["abc", "def"]);
+        assert_eq!(wrap_rows("abc", 3), ["abc"]);
+        // Double-width characters take two columns each.
+        assert_eq!(wrap_rows("界界界", 4), ["界界", "界"]);
+        // Narrower than one character: still makes progress.
+        assert_eq!(wrap_rows("界a", 1), ["界", "a"]);
+        assert_eq!(wrap_rows("ab", 0), ["a", "b"]);
+    }
+
+    #[test]
+    fn header_warnings_come_before_the_long_ledger_path() {
+        let mut app = sample_app();
+        app.skipped = 3;
+        let note = "/home/someone/.local/share/rex-ledger/commands (watching)";
+        let out = render_with(&mut app, 70, 12, note);
+        assert!(out.contains("3 lines skipped"), "{out}");
     }
 }

@@ -18,6 +18,8 @@ export interface BlockEntry {
   actor: ActorKind;
   snippet: string | null;
   snippetTruncated: boolean;
+  /** The hook cut the command (`trunc: true`): `cmd` is not the whole command. */
+  cmdTruncated: boolean;
 }
 
 export interface LedgerSnapshot {
@@ -172,6 +174,7 @@ function parseObject(obj: Record<string, unknown>): LineParseResult {
       actor,
       snippet,
       snippetTruncated,
+      cmdTruncated: obj.trunc === true,
     },
   };
 }
@@ -258,7 +261,9 @@ export function resolveLedgerFiles(ledgerPath: string): LedgerFilesResolution {
     .readdirSync(targetDir)
     .filter((name) => name.endsWith(".jsonl"))
     .sort()
-    .map((name) => path.join(targetDir, name));
+    .map((name) => path.join(targetDir, name))
+    // A directory named `x.jsonl` would make every read throw EISDIR.
+    .filter((file) => fs.statSync(file, { throwIfNoEntry: false })?.isFile() === true);
 
   const older = allJsonl.length > MAX_DAY_FILES;
   const files = older ? allJsonl.slice(allJsonl.length - MAX_DAY_FILES) : allJsonl;

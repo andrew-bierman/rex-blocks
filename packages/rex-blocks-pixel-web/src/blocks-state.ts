@@ -16,12 +16,12 @@ export function formatDuration(entry: Pick<BlockEntry, "ts" | "end" | "durMs">):
     ms = Math.round((entry.end - entry.ts) * 1000);
   }
   if (ms == null || !Number.isFinite(ms) || ms < 0) return null;
-  if (ms < 1000) return `${Math.round(ms)}ms`;
+  // Thresholds sit where the rounded text would tip over ("1000ms", "60s", "1m60s").
+  if (ms < 999.5) return `${Math.round(ms)}ms`;
   const secs = ms / 1000;
-  if (secs < 60) return `${secs.toFixed(1).replace(/\.0$/, "")}s`;
-  const mins = Math.floor(secs / 60);
-  const remSecs = Math.round(secs % 60);
-  return `${mins}m${remSecs}s`;
+  if (secs < 59.95) return `${secs.toFixed(1).replace(/\.0$/, "")}s`;
+  const total = Math.round(secs);
+  return `${Math.floor(total / 60)}m${total % 60}s`;
 }
 
 export function formatTimestamp(tsSeconds: number): string {

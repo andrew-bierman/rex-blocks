@@ -65,22 +65,27 @@ struct Args {
     #[arg(long)]
     list: bool,
     /// With --list: only failed commands.
-    #[arg(long)]
+    #[arg(long, requires = "list")]
     failed: bool,
     /// With --list: only agent commands.
-    #[arg(long)]
+    #[arg(long, requires = "list")]
     agent: bool,
     /// With --list: one JSON object per line (id, cmd, cwd, exit, actor, snippet_line) for
     /// scripts that type a command at a prompt. Commands with control characters or
     /// newlines, and commands the hook truncated, are left out.
-    #[arg(long)]
+    #[arg(long, requires = "list")]
     json: bool,
     /// Type CMD at the origin pane's prompt without Enter, then exit. Refuses when a
     /// program is running or the line cannot be cleared and read back (used by blocks_pick).
-    #[arg(long, value_name = "CMD")]
+    #[arg(
+        long,
+        value_name = "CMD",
+        allow_hyphen_values = true,
+        conflicts_with = "list"
+    )]
     type_command: Option<String>,
     /// With --list: keep only the newest N matches.
-    #[arg(long)]
+    #[arg(long, requires = "list")]
     limit: Option<usize>,
 }
 
@@ -130,6 +135,22 @@ fn list(args: &Args, ledger: &Path) -> Result<()> {
     if l.older_not_loaded() {
         eprintln!("rex-blocks: older ledger history was not loaded");
     }
+    if !ledger.exists() {
+        // Still exit 0 with no rows (the picker treats that as "nothing
+        // recorded"), but a mistyped --ledger should not look like an idle pane.
+        eprintln!("rex-blocks: no ledger at {}", ledger.display());
+    }
+    let shown = select(&entries, args);
+    let mut out = io::stdout().lock();
+    match write_list(&mut out, &shown, args.json).and_then(|()| out.flush()) {
+        // `rex-blocks --list | head`: the reader left, which is not a failure.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        r => r.context("write list"),
+    }
+}
+
+/// The entries `--list` prints: filters applied, then the newest `--limit`.
+fn select<'a>(entries: &'a [Entry], args: &Args) -> Vec<&'a Entry> {
     let mut shown: Vec<&Entry> = entries
         .iter()
         .filter(|e| !args.failed || e.failed())
@@ -140,31 +161,52 @@ fn list(args: &Args, ledger: &Path) -> Result<()> {
     if let Some(n) = args.limit {
         shown.drain(..shown.len().saturating_sub(n));
     }
+    shown
+}
+
+/// One row per entry. In the tab-separated form, control characters in the
+/// command or directory are escaped so a multi-line command stays one row and
+/// nothing recorded can drive the terminal.
+fn write_list(out: &mut impl Write, shown: &[&Entry], json: bool) -> io::Result<()> {
     for e in shown {
-        if args.json {
+        if json {
             let first = e
                 .snippet
                 .as_deref()
                 .and_then(|s| s.lines().find(|l| !l.is_empty()));
-            println!(
+            writeln!(
+                out,
                 "{}",
                 serde_json::json!({
                     "id": e.id, "cmd": e.cmd, "cwd": e.cwd, "exit": e.exit,
                     "actor": e.actor.as_str(), "snippet_line": first,
                 })
-            );
+            )?;
             continue;
         }
-        println!(
+        writeln!(
+            out,
             "{}\t{}\t{}\t{}\t{}",
             e.exit.map_or("?".into(), |c| c.to_string()),
             e.duration().map_or("-".into(), ui::fmt_duration),
             e.actor.as_str(),
-            e.cwd.as_deref().unwrap_or("-"),
-            e.cmd
-        );
+            tsv_field(e.cwd.as_deref().unwrap_or("-")),
+            tsv_field(&e.cmd)
+        )?;
     }
     Ok(())
+}
+
+fn tsv_field(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() {
+            out.extend(c.escape_default());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn run(
@@ -184,10 +226,16 @@ fn run(
             let _ = tx.send(());
         })
         .ok();
-        let ok = w.as_mut().is_some_and(|w| {
-            w.watch(&tail.watch_root(), RecursiveMode::Recursive)
-                .is_ok()
-        });
+        // A single-file ledger is watched through its parent directory, which
+        // may be $HOME or a source tree: never recurse into that.
+        let mode = if tail.watch_recursive() {
+            RecursiveMode::Recursive
+        } else {
+            RecursiveMode::NonRecursive
+        };
+        let ok = w
+            .as_mut()
+            .is_some_and(|w| w.watch(&tail.watch_root(), mode).is_ok());
         w.filter(|_| ok)
     };
     let tail_note = format!(
@@ -200,12 +248,22 @@ fn run(
         }
     );
     let mut last_poll = Instant::now() - Duration::from_secs(10);
+    let mut read_failed = false;
     loop {
         if rx.try_iter().count() > 0 || last_poll.elapsed() > Duration::from_secs(1) {
             last_poll = Instant::now();
             match tail.poll() {
-                Ok(new) => app.push(for_origin(new, &args.origin, &args.session)),
-                Err(e) => app.status = format!("ledger read failed: {e}"),
+                Ok(new) => {
+                    // Only drop the message this loop put there.
+                    if std::mem::take(&mut read_failed) && app.status.starts_with(READ_FAILED) {
+                        app.status.clear();
+                    }
+                    app.push(for_origin(new, &args.origin, &args.session));
+                }
+                Err(e) => {
+                    read_failed = true;
+                    app.status = format!("{READ_FAILED}: {e}");
+                }
             }
             app.skipped = tail.stats().total();
             app.older_not_loaded = tail.older_not_loaded();
@@ -243,6 +301,8 @@ fn run(
     }
 }
 
+const READ_FAILED: &str = "ledger read failed";
+
 fn apply(
     effect: Effect,
     app: &mut App,
@@ -256,9 +316,10 @@ fn apply(
             rex.focus(&args.origin)?;
             app.status = "focused the origin pane".into();
         }
-        Effect::BookmarksChanged => {
+        Effect::BookmarkToggled { id, on } => {
             if let Some(p) = bm_path {
-                bookmarks::save(p, &app.bookmarks)?;
+                // Merge with the file so stars from other sidecars survive.
+                app.set_bookmarks(bookmarks::toggle(p, &id, on)?);
             }
         }
         Effect::CopyCommand => {
@@ -275,7 +336,11 @@ fn apply(
                 app.output_text()
             };
             if text.is_none() {
-                app.status = "no output available; Enter then Tab for a live capture".into();
+                app.status = if app.mode == Mode::Detail && app.source == Source::Live {
+                    "no live output to copy; Tab shows the ledger snippet".into()
+                } else {
+                    "no output available; Enter then Tab for a live capture".into()
+                };
             }
             copy(app, text, args)?;
         }
@@ -349,5 +414,96 @@ mod tests {
             kept.iter()
                 .all(|e| e.session.as_deref() != Some("session:2"))
         );
+    }
+
+    fn args(extra: &[&str]) -> Result<Args, clap::Error> {
+        let base = ["rex-blocks", "--origin", "b", "--session", "s"];
+        Args::try_parse_from(base.iter().chain(extra))
+    }
+
+    fn rows(lines: &[&str]) -> Vec<Entry> {
+        lines
+            .iter()
+            .map(|l| ledger::parse_line(l).expect("parse"))
+            .collect()
+    }
+
+    #[test]
+    fn list_only_flags_are_rejected_without_list() {
+        for flag in [
+            &["--failed"][..],
+            &["--agent"],
+            &["--json"],
+            &["--limit", "3"],
+        ] {
+            assert!(args(flag).is_err(), "{flag:?} alone must not open the TUI");
+            assert!(args(&[&["--list"], flag].concat()).is_ok(), "{flag:?}");
+        }
+        assert!(args(&["--list", "--type-command", "ls"]).is_err());
+        assert!(args(&[]).is_ok());
+    }
+
+    #[test]
+    fn type_command_accepts_a_command_that_starts_with_a_hyphen() {
+        for form in [&["--type-command=-la"][..], &["--type-command", "-la"]] {
+            assert_eq!(args(form).unwrap().type_command.as_deref(), Some("-la"));
+        }
+    }
+
+    #[test]
+    fn json_list_omits_unsafe_commands_and_limit_keeps_the_newest() {
+        let es = rows(&[
+            r#"{"ts":1,"cmd":"false","exit":1,"rex_block":"b","actor":"agent"}"#,
+            r#"{"ts":2,"cmd":"echo ok","exit":0,"rex_block":"b"}"#,
+            r#"{"v":1,"ts":3,"cmd":"rm -rf /tm","trunc":true,"block":"b"}"#,
+            r#"{"ts":4,"cmd":"a\nb","rex_block":"b"}"#,
+        ]);
+        let cmds = |extra: &[&str]| -> Vec<String> {
+            let a = args(extra).unwrap();
+            select(&es, &a).iter().map(|e| e.cmd.clone()).collect()
+        };
+        assert_eq!(cmds(&["--list", "--json"]), ["false", "echo ok"]);
+        assert_eq!(cmds(&["--list", "--json", "--limit", "1"]), ["echo ok"]);
+        assert_eq!(cmds(&["--list", "--failed", "--agent"]), ["false"]);
+        assert_eq!(cmds(&["--list"]).len(), 4, "plain list keeps every row");
+        assert_eq!(cmds(&["--list", "--limit", "0"]).len(), 0);
+    }
+
+    #[test]
+    fn tsv_list_keeps_a_multi_line_command_on_one_row() {
+        let es = rows(&[
+            r#"{"ts":1,"cmd":"printf 'a\tb'\necho \u001b[2J","cwd":"/w\nx","rex_block":"b"}"#,
+        ]);
+        let mut out = Vec::new();
+        write_list(&mut out, &es.iter().collect::<Vec<_>>(), false).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text:?}");
+        assert_eq!(text.matches('\t').count(), 4, "{text:?}");
+        assert!(!text.contains('\u{1b}'));
+        assert!(
+            text.ends_with("/w\\nx\tprintf 'a\\tb'\\necho \\u{1b}[2J\n"),
+            "{text:?}"
+        );
+
+        let mut json = Vec::new();
+        write_list(&mut json, &es.iter().collect::<Vec<_>>(), true).unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
+        assert_eq!(v["cwd"], "/w\nx");
+    }
+
+    #[test]
+    fn a_closed_pipe_surfaces_as_broken_pipe_for_list_to_swallow() {
+        struct Closed;
+        impl Write for Closed {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let es = rows(&[r#"{"ts":1,"cmd":"x","rex_block":"b"}"#]);
+        let e = write_list(&mut Closed, &es.iter().collect::<Vec<_>>(), false).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::BrokenPipe);
     }
 }

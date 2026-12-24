@@ -30,7 +30,8 @@ USAGE
 
   mkdir -p "$CONFIG_DIR/plugins"
   if [ -d "$PLUGIN_DIR/.git" ]; then
-    git -C "$PLUGIN_DIR" fetch -q --tags origin
+    # --force: a re-pointed upstream tag must update, not abort the re-run.
+    git -C "$PLUGIN_DIR" fetch -q --tags --force origin
   else
     git -c advice.detachedHead=false clone -q "$REPO_URL" "$PLUGIN_DIR"
   fi
@@ -75,11 +76,16 @@ USAGE
     *) echo "warning: $HOME/.local/bin is not on PATH; add it to run rex-blocks from a shell" >&2 ;;
   esac
 
+  # The snippet must point where this run installed, including REX_CONFIG_DIR.
+  case "$PLUGIN_DIR" in
+    "$HOME"/*) PLUGIN_SNIPPET_DIR="\" .. os.getenv(\"HOME\") .. \"${PLUGIN_DIR#"$HOME"}" ;;
+    *) PLUGIN_SNIPPET_DIR="$PLUGIN_DIR" ;;
+  esac
   cat <<LUA
 
 Add this to $CONFIG_DIR/init.lua (this installer does not edit it):
 
-package.path = os.getenv("HOME") .. "/.config/rex/plugins/rex-blocks/lua/?.lua;" .. package.path
+package.path = "$PLUGIN_SNIPPET_DIR/lua/?.lua;" .. package.path
 require("rex_blocks").setup{
   binary = os.getenv("HOME") .. "/.local/bin/rex-blocks",
   ledger = "~/.local/share/rex-ledger",
