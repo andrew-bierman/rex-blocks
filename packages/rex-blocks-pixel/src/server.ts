@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { createAssetResolver } from "./assets";
-import { LedgerWatcher, readLedgerSnapshot, type LedgerSnapshot } from "./ledger";
+import { LedgerWatcher, ledgerFingerprint, readLedgerSnapshot, type LedgerSnapshot } from "./ledger";
 
 const CSP_HEADER =
   "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self'";
@@ -83,6 +83,8 @@ export async function startBlocksServer(options: BlocksServerOptions): Promise<B
   const pollMs = options.pollMs ?? 500;
   const keepaliveMs = options.keepaliveMs ?? 15_000;
 
+  // Taken before each read, so a write during the read is picked up next time.
+  let currentFiles = ledgerFingerprint(options.ledgerPath);
   let currentSnapshot = readLedgerSnapshot(
     options.ledgerPath,
     options.session,
@@ -93,11 +95,15 @@ export async function startBlocksServer(options: BlocksServerOptions): Promise<B
 
   const refresh = () => {
     try {
+      // The poll runs twice a second; parsing megabytes each time is waste.
+      const files = ledgerFingerprint(options.ledgerPath);
+      if (files === currentFiles) return;
       const next = readLedgerSnapshot(
         options.ledgerPath,
         options.session,
         options.origin,
       );
+      currentFiles = files;
       const nextSig = snapshotSignature(next);
       if (nextSig !== currentSig) {
         currentSnapshot = next;

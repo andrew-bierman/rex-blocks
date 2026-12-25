@@ -160,9 +160,27 @@ function M.validate_opts(opts)
         error("rex_blocks: panel_bounds[" .. i .. "] must be a number", 0)
       end
     end
-    if opts.panel_bounds[3] <= 0 or opts.panel_bounds[4] <= 0 then
+    local x, y, w, h = opts.panel_bounds[1], opts.panel_bounds[2], opts.panel_bounds[3], opts.panel_bounds[4]
+    if w <= 0 or h <= 0 then
       error("rex_blocks: panel_bounds width and height must be positive", 0)
     end
+    -- Fractions of the window; the slack absorbs float rounding such as 0.7 + 0.3.
+    if x < 0 or y < 0 or x + w > 1 + 1e-9 or y + h > 1 + 1e-9 then
+      error("rex_blocks: panel_bounds must fit inside the window (fractions from 0 to 1)", 0)
+    end
+  end
+  if opts.binary ~= nil and (type(opts.binary) ~= "string" or opts.binary == "") then
+    error("rex_blocks: binary must be a non-empty string", 0)
+  end
+  -- Rex only checks these when the split opens, so catch them at config load.
+  if opts.direction ~= nil and opts.direction ~= "horizontal" and opts.direction ~= "vertical" then
+    error("rex_blocks: invalid direction '" .. tostring(opts.direction) .. "' (expected 'horizontal' or 'vertical')", 0)
+  end
+  if opts.side ~= nil and opts.side ~= "before" and opts.side ~= "after" then
+    error("rex_blocks: invalid side '" .. tostring(opts.side) .. "' (expected 'before' or 'after')", 0)
+  end
+  if opts.ratio ~= nil and (type(opts.ratio) ~= "number" or opts.ratio <= 0 or opts.ratio >= 1) then
+    error("rex_blocks: ratio must be a number between 0 and 1", 0)
   end
   if type(opts.transparent) ~= "boolean" then
     error("rex_blocks: transparent must be a boolean", 0)
@@ -183,8 +201,9 @@ function M.validate_opts(opts)
     error("rex_blocks: wl_copy must be a boolean", 0)
   end
   local pl = opts.pick_limit
-  if pl ~= nil and (type(pl) ~= "number" or pl < 1 or pl ~= math.floor(pl)) then
-    error("rex_blocks: pick_limit must be a positive whole number", 0)
+  -- rex.ui.pick refuses a prompt with more than 2000 items.
+  if pl ~= nil and (type(pl) ~= "number" or pl < 1 or pl > 2000 or pl ~= math.floor(pl)) then
+    error("rex_blocks: pick_limit must be a whole number from 1 to 2000", 0)
   end
   if opts.ledger ~= nil and type(opts.ledger) ~= "string" then
     error("rex_blocks: ledger must be a string or nil", 0)
@@ -253,9 +272,36 @@ function M.pick_failed(reason)
   return reason ~= nil and reason ~= "cancelled"
 end
 
-function M.setup(user, ctx)
+-- Find the pane an action is for: its full ID, and the session and window that hold it.
+-- `block=ID` can name a pane in another session, or a short ID or label from this one, so
+-- the caller's session is only right for the action's own block. Errors if no pane matches.
+function M.resolve_origin(ctx, args, action)
+  local origin = args.block or ctx.block_id
+  if origin == nil then error(action .. ": no origin block; pass block=ID", 0) end
+  -- A full block ID scopes the search to the session that holds it; other names are
+  -- looked up in the caller's session. [api] target.resolve
+  local scopes = { origin, ctx.session_id }
+  local answered, reason = false, nil
+  for i = 1, 2 do
+    if scopes[i] ~= nil then
+      local ok, res = pcall(rex.call, "target.resolve",
+        { queries = { origin }, kinds = { "block" }, scope = { session = scopes[i] } })
+      local r = ok and type(res) == "table" and type(res.results) == "table" and res.results[1]
+      if r then
+        if r.status == "resolved" then return r.target.block_id, r.target.session_id, r.target.window_id end
+        answered, reason = true, r.reason or r.status
+      end
+    end
+  end
+  if answered then error(action .. ": no pane matches block " .. origin .. ": " .. tostring(reason), 0) end
+  -- A Rex without target.resolve: the caller's session is the best guess.
+  if ctx.session_id == nil then error(action .. ": no session in ctx", 0) end
+  return origin, ctx.session_id, nil
+end
+
+function M.setup(user, plugin)
   local opts = M.validate_opts(merge(defaults, user))
-  local prefix = type(ctx) == "table" and (ctx.prefix or ctx.plugin_dir) or nil
+  local prefix = type(plugin) == "table" and (plugin.prefix or plugin.plugin_dir) or nil
   opts.binary = M.resolve_binary(opts.binary, { prefix = prefix })
   if opts.bin ~= nil then
     opts.bin = M.resolve_binary(opts.bin, { prefix = prefix })
@@ -272,9 +318,11 @@ function M.setup(user, ctx)
     args = { block = "string?", binary = "string?", bin = "string?", renderer = "string?", placement = "string?", theme = "string?", ledger = "string?", focus = "boolean?" },
     run = function(ctx, args)
       -- [actions] ctx.block_id is the action's block, ctx.session_id its session.
-      local origin = args.block or ctx.block_id
-      if origin == nil then error("blocks_open: no origin block; pass block=ID", 0) end
-      if ctx.session_id == nil then error("blocks_open: no session in ctx", 0) end
+      local origin, session, window = M.resolve_origin(ctx, args, "blocks_open")
+      -- Rex refuses layout changes outside the action's own session.
+      if ctx.session_id ~= nil and session ~= ctx.session_id then
+        error("blocks_open: block " .. origin .. " is in another session; run it there with -s " .. session, 0)
+      end
       local o = M.validate_opts(merge(opts, {
         renderer = args.renderer or opts.renderer,
         placement = args.placement or opts.placement,
@@ -309,7 +357,7 @@ function M.setup(user, ctx)
         end
       end
 
-      local cmd = use_pixel and M.pixel_argv(o, ctx.session_id, origin) or M.argv(o, ctx.session_id, origin)
+      local cmd = use_pixel and M.pixel_argv(o, session, origin) or M.argv(o, session, origin)
       local layout = rex.layout.block{
         flavor = SHELL,
         options = { command = cmd },
@@ -318,7 +366,8 @@ function M.setup(user, ctx)
       local target, err
       if placement == "panel" then
         target, err = rex.session.new_layer{
-          session_id = ctx.session_id,
+          session_id = session,
+          window_id = window, -- without it the layer lands in the active window
           bounds = o.panel_bounds,
           focus = args.focus ~= false,
           layout = layout,
@@ -326,6 +375,7 @@ function M.setup(user, ctx)
       else
         -- [scripts] rex.session.new_split{...} with a rex.layout.block command; [lua-ref] same.
         target, err = rex.session.new_split{
+          session_id = session,
           anchor_id = origin,
           direction = o.direction,
           side = o.side,
@@ -349,13 +399,11 @@ function M.setup(user, ctx)
     keywords = "blocks warp commands history ledger",
     args = { block = "string?", ledger = "string?", failed = "boolean?", agent = "boolean?" },
     run = function(ctx, args)
-      local origin = args.block or ctx.block_id
-      if origin == nil then error("blocks_pick: no origin block; pass block=ID", 0) end
-      if ctx.session_id == nil then error("blocks_pick: no session in ctx", 0) end
+      local origin, session = M.resolve_origin(ctx, args, "blocks_pick")
       local o = merge(opts, {})
       o.binary = M.resolve_binary(opts.binary, { prefix = prefix })
       -- [scripts] rex.exec runs a program with no shell and returns { ok, code, stdout, stderr }.
-      local r, xerr = rex.exec(M.list_argv(o, ctx.session_id, origin, args), { timeout = 10 })
+      local r, xerr = rex.exec(M.list_argv(o, session, origin, args), { timeout = 10 })
       if r == nil then error("blocks_pick: cannot run " .. tostring(o.binary) .. ": " .. tostring(xerr), 0) end
       if not r.ok then error("blocks_pick: " .. tostring(o.binary) .. " failed: " .. tostring(r.stderr), 0) end
       local lines = {}
@@ -377,7 +425,7 @@ function M.setup(user, ctx)
       end
       -- Typing goes through `rex-blocks --type-command`, which refuses when a program
       -- is running, clears the line, and reads it back before leaving it unexecuted.
-      local t, terr = rex.exec(M.type_argv(o, ctx.session_id, origin, cmds[id]), { timeout = 10 })
+      local t, terr = rex.exec(M.type_argv(o, session, origin, cmds[id]), { timeout = 10 })
       if t == nil then error("blocks_pick: cannot run " .. tostring(o.binary) .. ": " .. tostring(terr), 0) end
       if not t.ok then error("blocks_pick: " .. tostring(t.stderr), 0) end
       return { typed = cmds[id] }

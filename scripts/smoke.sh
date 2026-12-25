@@ -10,7 +10,7 @@
 # `rex send` (literal text) instead.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-BIN=$PWD/target/release/rex-blocks
+BIN=${REX_BLOCKS_BIN:-$PWD/target/release/rex-blocks}
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
 command -v rex >/dev/null 2>&1 || fail "rex CLI not found on PATH"

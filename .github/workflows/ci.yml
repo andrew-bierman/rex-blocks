@@ -38,6 +38,11 @@ jobs:
         run: cargo test --locked
       - name: Installer test
         run: bash tests/install.sh
+      - name: Lua lint
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua-check
+          luacheck init.lua lua tests
       - name: Install verified Rex 1.0.1 (API 31)
         run: |
           cd "$RUNNER_TEMP"

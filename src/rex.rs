@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -108,13 +109,15 @@ impl Rex {
         // Drain both pipes on threads: a capture can be far larger than a pipe
         // buffer, and the child would block on a full one.
         let drain = |pipe: Option<Box<dyn Read + Send>>| {
+            let (tx, rx) = mpsc::channel();
             thread::spawn(move || {
                 let mut buf = Vec::new();
                 if let Some(mut p) = pipe {
                     let _ = p.read_to_end(&mut buf);
                 }
-                buf
-            })
+                let _ = tx.send(buf);
+            });
+            rx
         };
         let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
         let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
@@ -131,8 +134,14 @@ impl Rex {
             }
             thread::sleep(Duration::from_millis(5));
         };
-        let out = out.join().unwrap_or_default();
-        let err = err.join().unwrap_or_default();
+        // A background process that `rex` started can hold the pipes open after it exits.
+        let finish = |rx: mpsc::Receiver<Vec<u8>>| {
+            let left = deadline.saturating_duration_since(Instant::now());
+            rx.recv_timeout(left.max(Duration::from_millis(50)))
+                .with_context(|| format!("rex {name}: its output did not end"))
+        };
+        let out = finish(out)?;
+        let err = finish(err)?;
         if !status.success() {
             bail!("rex {name}: {}", String::from_utf8_lossy(&err).trim());
         }
@@ -267,7 +276,17 @@ pub fn looks_like_empty_prompt(blank: &str) -> bool {
             && last[..last.len() - 1]
                 .chars()
                 .all(|c| c.is_ascii_alphabetic()));
-    crate::slice::prompt_symbol(last) && !continuation
+    // Stricter than `prompt_symbol`, which only decides where output ends. The
+    // shell also counts as idle while a function or sourced script waits in
+    // `read -p 'Overwrite? [y/N] '`, and typing there would answer the question.
+    let symbol = last
+        .chars()
+        .last()
+        .is_some_and(|c| "$%#>".contains(c) || (!c.is_ascii() && !"…？：".contains(c)));
+    let percentage = last
+        .strip_suffix('%')
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    symbol && crate::slice::prompt_symbol(last) && !percentage && !continuation
 }
 
 /// Longest a single `rex` call may take before it is killed.
@@ -345,6 +364,19 @@ mod tests {
         assert!(!looks_like_empty_prompt("> "));
         assert!(!looks_like_empty_prompt("dquote>"));
         assert!(!looks_like_empty_prompt("heredoc> "));
+        // `read` and `select` prompts: the shell itself is waiting for an answer
+        for asking in [
+            "Overwrite? [y/N] ",
+            "Continue?",
+            "#? ",
+            "say \"yes\"",
+            "at 50%",
+            "(y)",
+        ] {
+            assert!(!looks_like_empty_prompt(asking), "{asking}");
+        }
+        assert!(looks_like_empty_prompt("[me@host ~]$ "));
+        assert!(looks_like_empty_prompt("host% "));
     }
 
     #[test]
@@ -447,6 +479,15 @@ mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("no answer"), "{e}");
         assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_background_child_holding_the_pipes_does_not_outlast_the_deadline() {
+        let t0 = Instant::now();
+        let r = fake("sh").run_within(&["-c", "sleep 5 & echo hi"], Duration::from_millis(300));
+        assert!(r.is_err());
+        assert!(t0.elapsed() < Duration::from_secs(3), "{:?}", t0.elapsed());
     }
 
     #[test]

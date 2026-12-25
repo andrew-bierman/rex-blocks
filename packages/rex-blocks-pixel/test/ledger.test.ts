@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseLedgerLine, readLedgerSnapshot, stripAnsiAndControl } from "../src/ledger";
+import { ledgerFingerprint, parseLedgerLine, readLedgerSnapshot, stripAnsiAndControl } from "../src/ledger";
 import { snapshotSignature } from "../src/server";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
@@ -29,6 +29,30 @@ describe("ledger reader", () => {
     expect(snap.blocks[0].actor).toBe("agent");
     expect(snap.blocks[0].durMs).toBe(1);
     expect(snap.blocks[0].ts).toBeLessThan(1e11);
+  });
+
+  test("hides the same shell plumbing as the TUI", () => {
+    const status = (cmd: string) =>
+      parseLedgerLine(JSON.stringify({ ts: 1, cmd, rex_block: "b" })).status;
+    expect(status("  __rl_precmd")).toBe("junk");
+    expect(status(" ")).toBe("junk");
+    expect(status("ls")).toBe("entry");
+  });
+
+  test("fingerprint changes only when a file does", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rbp-fp-"));
+    const file = path.join(dir, "2026-12-24.jsonl");
+    try {
+      const none = ledgerFingerprint(dir);
+      fs.writeFileSync(file, "{}\n");
+      const one = ledgerFingerprint(dir);
+      expect(one).not.toBe(none);
+      expect(ledgerFingerprint(dir)).toBe(one);
+      fs.appendFileSync(file, "{}\n");
+      expect(ledgerFingerprint(dir)).not.toBe(one);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("strips ANSI and control characters from snippets", () => {

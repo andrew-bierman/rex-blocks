@@ -91,13 +91,10 @@ function parseObject(obj: Record<string, unknown>): LineParseResult {
   }
   const ts = obj.ts >= 1e11 ? obj.ts / 1000 : obj.ts;
 
-  if (typeof obj.cmd !== "string" || obj.cmd.trim().length === 0) {
+  if (typeof obj.cmd !== "string") {
     return { status: "skip" };
   }
   const cmd = obj.cmd;
-  if (cmd.startsWith("PROMPT_COMMAND=") || cmd.startsWith("__rl_")) {
-    return { status: "junk" };
-  }
 
   const block =
     typeof obj.rex_block === "string" && obj.rex_block.length > 0
@@ -107,6 +104,11 @@ function parseObject(obj: Record<string, unknown>): LineParseResult {
         : null;
   if (!block) {
     return { status: "skip" };
+  }
+  // Same rule as `is_junk` in src/ledger.rs.
+  const bare = cmd.trim();
+  if (bare.length === 0 || bare.startsWith("PROMPT_COMMAND=") || bare.startsWith("__rl_")) {
+    return { status: "junk" };
   }
 
   const session =
@@ -274,6 +276,16 @@ export function resolveLedgerFiles(ledgerPath: string): LedgerFilesResolution {
     files,
     olderHistoryNotLoaded: older,
   };
+}
+
+/** Changes whenever a file that `readLedgerSnapshot` would read has changed. */
+export function ledgerFingerprint(ledgerPath: string): string {
+  const { files, olderHistoryNotLoaded } = resolveLedgerFiles(ledgerPath);
+  const stats = files.map((file) => {
+    const s = fs.statSync(file, { throwIfNoEntry: false });
+    return s ? `${file}:${s.ino}:${s.size}:${s.mtimeMs}` : `${file}:gone`;
+  });
+  return [olderHistoryNotLoaded, ...stats].join("|");
 }
 
 function readTailText(filePath: string, maxBytes: number): { text: string; truncated: boolean } {

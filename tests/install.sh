@@ -24,10 +24,16 @@ grep -q 'rex-ledger is not installed' <<<"$out1" || fail "missing rex-ledger war
 grep -q 'rex_blocks").setup' <<<"$out1" || fail "snippet not printed"
 grep -qF "package.path = \"$CFG/plugins/rex-blocks/lua/?.lua;\"" <<<"$out1" || fail "snippet ignores REX_CONFIG_DIR"
 # Default location: the snippet stays portable through os.getenv("HOME").
-outd="$(HOME="$T/homed" REPO_URL="$ROOT" REF="$REV" NO_BUILD=1 bash "$ROOT/install.sh" 2>&1)"
+outd="$(env -u XDG_CONFIG_HOME HOME="$T/homed" REPO_URL="$ROOT" REF="$REV" NO_BUILD=1 bash "$ROOT/install.sh" 2>&1)"
 grep -qF 'package.path = "" .. os.getenv("HOME") .. "/.config/rex/plugins/rex-blocks/lua/?.lua;" .. package.path' <<<"$outd" || fail "default snippet changed"
 grep -q 'is not on PATH' <<<"$out1" || fail "missing PATH warning"
 grep -qx 'Next: rex config reload && rex config check' <<<"$out1" || fail "missing next step"
+# Rex reads $XDG_CONFIG_HOME/rex, so that is where the default goes when it is set.
+outx="$(HOME="$T/homed" XDG_CONFIG_HOME="$T/xdg" REPO_URL="$ROOT" REF="$REV" NO_BUILD=1 bash "$ROOT/install.sh" 2>&1)"
+grep -qF "Add this to $T/xdg/rex/init.lua" <<<"$outx" || fail "XDG_CONFIG_HOME ignored"
+# A relative REX_CONFIG_DIR still prints an absolute package.path.
+outr="$(cd "$T" && HOME="$T/home" REX_CONFIG_DIR=rel REPO_URL="$ROOT" REF="$REV" NO_BUILD=1 bash "$ROOT/install.sh" 2>&1)"
+grep -qF "package.path = \"$T/rel/plugins/rex-blocks/lua/?.lua;\"" <<<"$outr" || fail "relative REX_CONFIG_DIR printed a relative path"
 mkdir -p "$CFG/plugins/rex-ledger"
 out3="$(run)"
 grep -q 'rex-ledger found' <<<"$out3" || fail "rex-ledger not detected"

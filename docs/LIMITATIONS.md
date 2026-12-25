@@ -3,7 +3,7 @@
 ## Tested
 
 - Unit tests (`mise run test`), including a 50k-entry load, day rollover and fixtures of real hook output.
-- `mise run smoke` (`scripts/smoke.sh`), which runs against a live Rex server in a throwaway session labelled `polish-rex-blocks`. It is not part of `mise run test`, and no CI runs it. It covers open via the Lua action, list, live tail, live capture, filters, stars, re-run, re-run with half-typed input, busy refusal, jump and quit.
+- `mise run smoke` (`scripts/smoke.sh`), which runs against a live Rex server in a throwaway session labelled `polish-rex-blocks`. It is not part of `mise run test`. CI runs it through `scripts/e2e`, inside the disposable server that `tests/e2e_rex.py` starts. It covers open via the Lua action, list, live tail, live capture, filters, stars, re-run, re-run with half-typed input, busy refusal, jump and quit.
 - `rex config check` (`mise run lua-check`), and `mise run lua-test` (`rex do tests/lua_unit.lua`), which runs the real binary over the fixtures.
 
 ## Untested
@@ -21,8 +21,9 @@
 
 - The rex-ledger hook records no output snippet, so blocks show no output preview. Enter opens a live capture instead. Its `actor` is `human` unless an agent env var is set, which is an assumption, not a measurement.
 - Live capture cannot isolate one command. A line counts as the command's only when it ends with the command after a prompt symbol (`$`, `%`, `>`, `❯`). Otherwise the view says the command was not found. Repeated commands are labelled and the last one is shown. It is wrong for multi-line commands and for prompts whose symbol is a plain word. It is unavailable in the alternate screen (`less`, editors) or after the pane closes. Scrollback is about 64 MiB (about 100k lines).
+- Rex gives panes no server address. On a server with a custom `--listen` socket, the sidecar's `rex` calls go to the default server unless `REX_BLOCKS_REX` names a wrapper that passes `-S`.
 - One pane's blocks per sidecar. There is no cross-pane view.
-- Re-run uses the pane's current directory, not the recorded `cwd`. The confirm prompt says so. Vi mode, wrapped or very long commands, right-side prompts, control characters, newlines and commands the ledger marks truncated are refused.
+- Re-run uses the pane's current directory, not the recorded `cwd`. The confirm prompt says so. Vi mode, wrapped or very long commands, right-side prompts, control characters, newlines commands the ledger marks truncated and commands with a `[REDACTED]` secret are refused. So is a line that does not end in a prompt symbol (`$`, `%`, `#`, `>` or a non-ASCII symbol such as `❯`), because the shell may be waiting in `read`. A `read` prompt that itself ends in one of those symbols is not detected.
 - Ledger entries cleared by truncation stay on screen until the sidecar restarts.
 - A crashed writer's unterminated fragment is counted as lost and never timed out. A rewrite that leaves the 64 bytes before the read offset identical is not detected.
 - Lines that cannot be read are counted in the header. Entries are capped at 20,000, and the header says when older history was not loaded.

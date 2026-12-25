@@ -16,8 +16,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use app::{App, Effect, Live, Mode, Source};
+use clap::builder::{OsStringValueParser, TypedValueParser};
 use clap::{Parser, ValueEnum};
-use crossterm::event::{self, Event, KeyEventKind};
+use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
+use crossterm::execute;
 use ledger::{Entry, Ledger};
 use notify::{RecursiveMode, Watcher};
 use rex::{PaneState, Rex};
@@ -50,7 +52,7 @@ struct Args {
     #[arg(long, env = "REX_SESSION")]
     session: String,
     /// Ledger directory (daily files in `commands/`) or one JSONL file (schema: docs/LEDGER-SCHEMA.md).
-    #[arg(long, env = "REX_BLOCKS_LEDGER")]
+    #[arg(long, env = "REX_BLOCKS_LEDGER", value_parser = OsStringValueParser::new().map(PathBuf::from))]
     ledger: Option<PathBuf>,
     /// `rex` executable.
     #[arg(long, env = "REX_BLOCKS_REX", default_value = "rex")]
@@ -72,7 +74,7 @@ struct Args {
     agent: bool,
     /// With --list: one JSON object per line (id, cmd, cwd, exit, actor, snippet_line) for
     /// scripts that type a command at a prompt. Commands with control characters or
-    /// newlines, and commands the hook truncated, are left out.
+    /// newlines, and commands the hook truncated or redacted, are left out.
     #[arg(long, requires = "list")]
     json: bool,
     /// Type CMD at the origin pane's prompt without Enter, then exit. Refuses when a
@@ -91,7 +93,12 @@ struct Args {
 
 fn main() -> Result<()> {
     let args = Args::parse();
-    let ledger = args.ledger.clone().unwrap_or_else(ledger::default_path);
+    let ledger = args
+        .ledger
+        .clone()
+        // An exported but empty $REX_BLOCKS_LEDGER means "not set".
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(ledger::default_path);
     if let Some(cmd) = &args.type_command {
         if cmd.chars().any(char::is_control) {
             bail!("not typing: the command contains control characters");
@@ -105,7 +112,15 @@ fn main() -> Result<()> {
     let mut app = App::new(bm_path.as_deref().map(bookmarks::load).unwrap_or_default());
     let rex = Rex::new(args.rex.clone(), args.session.clone());
     let mut term = ratatui::init();
+    // ratatui's own panic hook restores the rest of the terminal.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = execute!(io::stdout(), DisableBracketedPaste);
+        hook(info);
+    }));
+    let _ = execute!(io::stdout(), EnableBracketedPaste);
     let result = run(&mut term, &mut app, &args, &rex, ledger, bm_path);
+    let _ = execute!(io::stdout(), DisableBracketedPaste);
     ratatui::restore();
     result
 }
@@ -132,6 +147,9 @@ fn list(args: &Args, ledger: &Path) -> Result<()> {
             l.stats().total()
         );
     }
+    if l.unreadable() > 0 {
+        eprintln!("rex-blocks: {} ledger files unreadable", l.unreadable());
+    }
     if l.older_not_loaded() {
         eprintln!("rex-blocks: older ledger history was not loaded");
     }
@@ -156,7 +174,7 @@ fn select<'a>(entries: &'a [Entry], args: &Args) -> Vec<&'a Entry> {
         .filter(|e| !args.failed || e.failed())
         .filter(|e| !args.agent || e.actor == ledger::Actor::Agent)
         .filter(|e| !args.json || !e.cmd.chars().any(char::is_control))
-        .filter(|e| !args.json || !e.cmd_truncated)
+        .filter(|e| !args.json || !(e.cmd_truncated || e.cmd_redacted()))
         .collect();
     if let Some(n) = args.limit {
         shown.drain(..shown.len().saturating_sub(n));
@@ -266,6 +284,7 @@ fn run(
                 }
             }
             app.skipped = tail.stats().total();
+            app.unreadable = tail.unreadable();
             app.older_not_loaded = tail.older_not_loaded();
         }
         term.draw(|f| {
@@ -283,8 +302,13 @@ fn run(
         if !event::poll(Duration::from_millis(250))? {
             continue;
         }
-        let Event::Key(key) = event::read()? else {
-            continue;
+        let key = match event::read()? {
+            Event::Key(key) => key,
+            Event::Paste(text) => {
+                app.handle_paste(&text);
+                continue;
+            }
+            _ => continue,
         };
         if key.kind != KeyEventKind::Press {
             continue;
@@ -334,7 +358,8 @@ fn apply(
                 Some(rex.capture(&args.origin, args.capture_format.as_str())?)
             } else {
                 app.output_text()
-            };
+            }
+            .filter(|t| !t.trim().is_empty());
             if text.is_none() {
                 app.status = if app.mode == Mode::Detail && app.source == Source::Live {
                     "no live output to copy; Tab shows the ledger snippet".into()
@@ -444,6 +469,12 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_ledger_value_parses() {
+        let a = args(&["--ledger", ""]).unwrap();
+        assert!(a.ledger.unwrap().as_os_str().is_empty());
+    }
+
+    #[test]
     fn type_command_accepts_a_command_that_starts_with_a_hyphen() {
         for form in [&["--type-command=-la"][..], &["--type-command", "-la"]] {
             assert_eq!(args(form).unwrap().type_command.as_deref(), Some("-la"));
@@ -457,6 +488,7 @@ mod tests {
             r#"{"ts":2,"cmd":"echo ok","exit":0,"rex_block":"b"}"#,
             r#"{"v":1,"ts":3,"cmd":"rm -rf /tm","trunc":true,"block":"b"}"#,
             r#"{"ts":4,"cmd":"a\nb","rex_block":"b"}"#,
+            r#"{"v":1,"ts":5,"cmd":"export K=[REDACTED]","block":"b"}"#,
         ]);
         let cmds = |extra: &[&str]| -> Vec<String> {
             let a = args(extra).unwrap();
@@ -465,7 +497,7 @@ mod tests {
         assert_eq!(cmds(&["--list", "--json"]), ["false", "echo ok"]);
         assert_eq!(cmds(&["--list", "--json", "--limit", "1"]), ["echo ok"]);
         assert_eq!(cmds(&["--list", "--failed", "--agent"]), ["false"]);
-        assert_eq!(cmds(&["--list"]).len(), 4, "plain list keeps every row");
+        assert_eq!(cmds(&["--list"]).len(), 5, "plain list keeps every row");
         assert_eq!(cmds(&["--list", "--limit", "0"]).len(), 0);
     }
 

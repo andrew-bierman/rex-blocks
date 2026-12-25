@@ -65,6 +65,17 @@ do
   rejects({ pick_limit = 0 }, "zero pick_limit rejected")
   rejects({ pick_limit = 2.5 }, "fractional pick_limit rejected")
   rejects({ pick_limit = "5" }, "string pick_limit rejected")
+  rejects({ pick_limit = 2001 }, "pick_limit over Rex's 2000-item prompt cap rejected")
+  rejects({ pick_limit = math.huge }, "infinite pick_limit rejected")
+  rejects({ binary = "" }, "empty binary rejected")
+  rejects({ binary = 5 }, "numeric binary rejected")
+  rejects({ direction = "diagonal" }, "unknown direction rejected")
+  rejects({ side = "left" }, "unknown side rejected")
+  rejects({ ratio = "0.3" }, "string ratio rejected")
+  rejects({ ratio = 2 }, "ratio over 1 rejected")
+  rejects({ panel_bounds = { 0.5, 0.1, 0.6, 0.5 } }, "panel_bounds wider than the window rejected")
+  eq(pcall(M.validate_opts, { renderer = "tui", transparent = false, pick_limit = 2000, binary = "b",
+    direction = "vertical", side = "before", ratio = 0.3, panel_bounds = { 0.7, 0, 0.3, 1 } }), true, "good layout opts are valid")
   rejects({ ledger = 123 }, "numeric ledger rejected")
 end
 
@@ -181,8 +192,13 @@ local exec_calls = {}
 local split_calls = {}
 local layer_calls = {}
 local pixel_probe_ok = true
+local resolve_reply = function() error("unknown method") end -- as on a Rex without target.resolve
 _G.rex = {
   action = function(spec) actions[spec.name] = spec end,
+  call = function(method, params)
+    eq(method, "target.resolve", "only target.resolve is called")
+    return resolve_reply(params)
+  end,
   bind = function() end,
   layout = { block = function(t) return t end },
   session = {
@@ -195,9 +211,9 @@ _G.rex = {
       return { block_ids = { "block:layer-1" } }, nil
     end,
   },
-  exec = function(argv)
-    exec_calls[#exec_calls + 1] = argv
-    if argv[1]:match("[^/]+$") == "rex-blocks-pixel" and argv[2] == "--version" then
+  exec = function(cmd)
+    exec_calls[#exec_calls + 1] = cmd
+    if cmd[1]:match("[^/]+$") == "rex-blocks-pixel" and cmd[2] == "--version" then
       return pixel_probe_ok and { ok = true, stdout = "0.1.0" } or { ok = false, stderr = "not found" }
     end
     return { ok = true, stdout = "0.2.2" }
@@ -268,6 +284,32 @@ eq(res_auto_fb.block_id, "block:split-1", "auto mode falls back to tui split whe
 eq(res_auto_fb.placement, "split", "auto mode fallback reports split placement")
 eq(#split_calls, 1, "auto mode fallback calls new_split")
 eq(#layer_calls, 0, "auto mode fallback does not call new_layer")
+
+-- block=ID can be a short ID, for a pane in a window that is not the active one.
+layer_calls = {}
+resolve_reply = function(p)
+  if p.scope.session ~= "S" then return { results = { { status = "not_found" } } } end
+  return { results = { { status = "resolved", target = { block_id = "block:full", session_id = "S", window_id = "W2" } } } }
+end
+actions.blocks_open.run({ block_id = "B", session_id = "S" }, { block = "short", placement = "panel" })
+eq(layer_calls[1].session_id, "S", "panel opens in the pane's session")
+eq(layer_calls[1].window_id, "W2", "panel opens in the pane's window")
+eq(table.concat(layer_calls[1].layout.options.command, " "):match("%-%-session.*"), "--session S --origin block:full", "argv names the resolved pane")
+
+layer_calls, split_calls = {}, {}
+resolve_reply = function() return { results = { { status = "not_found", reason = "gone" } } } end
+local open_ok, open_err = pcall(actions.blocks_open.run, { block_id = "B", session_id = "S" }, { block = "nope" })
+eq(open_ok, false, "unknown block is an error")
+eq(open_err, "blocks_open: no pane matches block nope: gone", "unknown block error names it")
+eq(#split_calls, 0, "unknown block opens nothing")
+
+resolve_reply = function()
+  return { results = { { status = "resolved", target = { block_id = "block:far", session_id = "S2", window_id = "W" } } } }
+end
+local far_ok, far_err = pcall(actions.blocks_open.run, { block_id = "B", session_id = "S" }, { block = "block:far" })
+eq(far_ok, false, "a pane in another session is an error")
+eq(far_err, "blocks_open: block block:far is in another session; run it there with -s S2", "and says how to open it")
+eq(#split_calls, 0, "and opens nothing")
 
 _G.rex = saved_rex
 return "ok"

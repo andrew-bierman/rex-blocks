@@ -19,7 +19,17 @@ interface BlockCardProps {
   onToggle: () => void;
 }
 
-function ExitPill({ exit }: { exit: number | null }) {
+function ExitPill({ exit, ended }: { exit: number | null; ended: boolean }) {
+  if (exit === null && ended) {
+    return (
+      <span
+        title="Finished; the ledger recorded no exit code"
+        className="inline-flex items-center rounded-[4px] border border-hairline bg-canvas px-1.5 py-0.5 text-[10.5px] font-mono font-medium text-muted"
+      >
+        ?
+      </span>
+    );
+  }
   if (exit === null) {
     return (
       <span className="inline-flex items-center gap-1 rounded-[4px] border border-warning-border bg-warning-bg px-1.5 py-0.5 text-[10.5px] font-mono font-medium text-warning">
@@ -78,6 +88,8 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
         tabIndex={0}
         onClick={onToggle}
         onKeyDown={(e) => {
+          // Enter or Space on a Copy button inside belongs to that button.
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             onToggle();
@@ -101,7 +113,7 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
           </div>
 
           <div className="flex flex-wrap items-center gap-1 @[420px]:gap-1.5 pl-0 @[420px]:pl-5 text-[10.5px] text-muted min-w-0">
-            <ExitPill exit={block.exit} />
+            <ExitPill exit={block.exit} ended={block.end !== null} />
 
             {dur && (
               <span className="hidden @[260px]:inline-flex items-center gap-1 rounded-[4px] border border-hairline bg-canvas px-1.5 py-0.5 tabular-nums">
