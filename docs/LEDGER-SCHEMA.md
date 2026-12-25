@@ -63,7 +63,7 @@ head of a large file were left out, the header shows `(older history not loaded)
 
 **Optional fields are lenient**: a field of the wrong type (`"exit":"oops"`, `"cwd":7`)
 is ignored; it never drops the entry. A wrong-typed *required* field makes the line
-bad. Unknown fields (`trunc`, `user`, `shell`, `pid`, `tty`, `actor_src`, ...) are ignored.
+bad. Unknown fields (`user`, `shell`, `pid`, `tty`, `actor_src`, ...) are ignored.
 
 ### Hook shape (`v: 1`, from `rex-ledger/hooks/ledger.sh`)
 
@@ -72,9 +72,9 @@ bad. Unknown fields (`trunc`, `user`, `shell`, `pid`, `tty`, `actor_src`, ...) a
 ```
 
 `ts` is integer ms, `dur_ms` replaces `end`, ids are `host.pid.start_ms`, and the pane
-is `block` / `session`. `trunc: true` means the hook cut `cmd` at 2000 bytes; re-running
-such an entry would run a truncated command, which is not detected yet (UNTESTED
-concern, tracked in the roadmap).
+is `block` / `session`. `trunc: true` means the hook cut `cmd` at 2000 bytes. Both
+readers keep the flag: the TUI refuses to re-run such an entry, `--list --json` leaves
+it out, and the pixel panel labels its copy button.
 
 ### Legacy shape (no `v`)
 

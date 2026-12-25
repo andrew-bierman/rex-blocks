@@ -173,6 +173,22 @@ function M.validate_opts(opts)
   if opts.theme ~= nil and type(opts.theme) ~= "string" then
     error("rex_blocks: theme must be a string or nil", 0)
   end
+  -- These reach the sidecar's argv; a bad value would otherwise fail inside the
+  -- new split (or, for a truthy non-boolean wl_copy, silently turn it on).
+  local cf = opts.capture_format
+  if cf ~= nil and cf ~= "text" and cf ~= "vt" and cf ~= "html" then
+    error("rex_blocks: invalid capture_format '" .. tostring(cf) .. "' (expected 'text', 'vt', or 'html')", 0)
+  end
+  if opts.wl_copy ~= nil and type(opts.wl_copy) ~= "boolean" then
+    error("rex_blocks: wl_copy must be a boolean", 0)
+  end
+  local pl = opts.pick_limit
+  if pl ~= nil and (type(pl) ~= "number" or pl < 1 or pl ~= math.floor(pl)) then
+    error("rex_blocks: pick_limit must be a positive whole number", 0)
+  end
+  if opts.ledger ~= nil and type(opts.ledger) ~= "string" then
+    error("rex_blocks: ledger must be a string or nil", 0)
+  end
   return opts
 end
 
@@ -214,8 +230,9 @@ end
 
 -- Argv for `rex-blocks --list --json`. Pure.
 function M.list_argv(opts, session, origin, args)
+  -- %d: a float such as 500.0 would print as "500.0", which --limit rejects.
   local argv = { opts.binary, "--list", "--json", "--session", session, "--origin", origin,
-    "--limit", tostring(opts.pick_limit) }
+    "--limit", string.format("%d", opts.pick_limit) }
   local ledger = expand_home(args.ledger or opts.ledger)
   if ledger and ledger ~= "" then argv[#argv + 1] = "--ledger"; argv[#argv + 1] = ledger end
   if args.failed then argv[#argv + 1] = "--failed" end
@@ -225,7 +242,9 @@ end
 
 -- Argv for `rex-blocks --type-command`. Pure.
 function M.type_argv(opts, session, origin, cmd)
-  return { opts.binary, "--type-command", cmd, "--session", session, "--origin", origin }
+  -- One `--type-command=CMD` element: as a separate element, a recorded command
+  -- that starts with a hyphen would be parsed as another option.
+  return { opts.binary, "--type-command=" .. cmd, "--session", session, "--origin", origin }
 end
 
 -- Why a pick returned nothing: only "cancelled" is the user's own doing.

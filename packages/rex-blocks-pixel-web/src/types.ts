@@ -16,6 +16,8 @@ export interface BlockEntry {
   actor: ActorKind;
   snippet: string | null;
   snippetTruncated: boolean;
+  /** The ledger hook cut the command; absent from servers that predate the field. */
+  cmdTruncated?: boolean;
 }
 
 export interface BlocksSnapshot {

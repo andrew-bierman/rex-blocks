@@ -482,6 +482,13 @@ impl Ledger {
         }
     }
 
+    /// Whether the watcher should descend below `watch_root`. A ledger
+    /// directory holds only its day files; a single file's parent is an
+    /// arbitrary directory that may be huge.
+    pub fn watch_recursive(&self) -> bool {
+        !self.is_single_file()
+    }
+
     /// Ledger files, oldest first (day files sort by name).
     fn files(&self) -> Vec<PathBuf> {
         if self.is_single_file() {
@@ -1107,6 +1114,15 @@ mod tests {
     fn watch_root_for_bare_filename_uses_dot_not_empty() {
         let l = Ledger::new("ledger.jsonl");
         assert_eq!(l.watch_root(), PathBuf::from("."));
+    }
+
+    #[test]
+    fn only_a_ledger_directory_is_watched_recursively() {
+        // A single file is watched through its parent, which can be $HOME.
+        assert!(!Ledger::new("ledger.jsonl").watch_recursive());
+        assert!(!Ledger::new("/home/u/ledger.jsonl").watch_recursive());
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Ledger::new(dir.path()).watch_recursive());
     }
 
     #[test]

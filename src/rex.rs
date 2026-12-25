@@ -6,8 +6,11 @@
 //! https://www.superlogical.com/rex/docs/reference/lua (terminal methods table).
 
 use std::ffi::OsStr;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -88,18 +91,52 @@ impl Rex {
     }
 
     fn run(&self, args: &[&str]) -> Result<String> {
-        let out = Command::new(&self.bin)
+        self.run_within(args, RUN_TIMEOUT)
+    }
+
+    /// Run `rex` with a deadline. The sidecar calls this from its event loop,
+    /// so a `rex` that never returns (stalled server or socket) would otherwise
+    /// freeze the UI with no way to quit: Ctrl+C is only a key event in raw mode.
+    fn run_within(&self, args: &[&str], timeout: Duration) -> Result<String> {
+        let mut child = Command::new(&self.bin)
             .args(args)
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .with_context(|| format!("run {} (is rex on PATH?)", self.bin))?;
-        if !out.status.success() {
-            bail!(
-                "rex {}: {}",
-                args.first().unwrap_or(&""),
-                String::from_utf8_lossy(&out.stderr).trim()
-            );
+        // Drain both pipes on threads: a capture can be far larger than a pipe
+        // buffer, and the child would block on a full one.
+        let drain = |pipe: Option<Box<dyn Read + Send>>| {
+            thread::spawn(move || {
+                let mut buf = Vec::new();
+                if let Some(mut p) = pipe {
+                    let _ = p.read_to_end(&mut buf);
+                }
+                buf
+            })
+        };
+        let out = drain(child.stdout.take().map(|p| Box::new(p) as _));
+        let err = drain(child.stderr.take().map(|p| Box::new(p) as _));
+        let name = args.first().copied().unwrap_or("");
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            if Instant::now() >= deadline {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("rex {name}: no answer after {}s", timeout.as_secs_f32());
+            }
+            thread::sleep(Duration::from_millis(5));
+        };
+        let out = out.join().unwrap_or_default();
+        let err = err.join().unwrap_or_default();
+        if !status.success() {
+            bail!("rex {name}: {}", String::from_utf8_lossy(&err).trim());
         }
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+        Ok(String::from_utf8_lossy(&out).into_owned())
     }
 
     /// `rex capture --format text|vt|html`: screen plus scrollback (~64 MiB,
@@ -189,6 +226,11 @@ impl Rex {
     /// Clear the line, check it is an empty prompt, type `cmd`, verify it.
     fn stage(&self, block: &str, cmd: &str) -> Result<()> {
         const CLEAR: &str = "\u{5}\u{15}";
+        // Callers check this too, but the bytes are written raw: a newline would
+        // run the first line before the read-back below could refuse it.
+        if cmd.chars().any(char::is_control) {
+            bail!("not typing: the command contains control characters or newlines");
+        }
         self.write(block, CLEAR)?;
         std::thread::sleep(SETTLE);
         let blank = self.prompt_line(block)?;
@@ -227,6 +269,9 @@ pub fn looks_like_empty_prompt(blank: &str) -> bool {
                 .all(|c| c.is_ascii_alphabetic()));
     crate::slice::prompt_symbol(last) && !continuation
 }
+
+/// Longest a single `rex` call may take before it is killed.
+const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Time for the shell to echo what was written before the screen is read.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
@@ -371,5 +416,52 @@ mod tests {
         assert!(r.type_command("block:1", "").is_err());
         assert!(r.type_command("block:1", "   \t ").is_err());
         assert!(r.rerun("block:1", "  ").is_err());
+    }
+
+    /// A `Rex` whose "rex" is another program, to exercise `run_within`.
+    #[cfg(unix)]
+    fn fake(bin: &str) -> Rex {
+        Rex {
+            bin: bin.into(),
+            session: "session:1".into(),
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn control_characters_are_refused_before_anything_is_written() {
+        // `true` would accept every `rex block call`; the guard must fire first.
+        let r = fake("true");
+        let e = r.rerun("block:1", "echo a\necho b").unwrap_err();
+        assert!(e.to_string().contains("control characters"), "{e}");
+        let e = r.stage("block:1", "echo \u{1b}[2J").unwrap_err();
+        assert!(e.to_string().contains("control characters"), "{e}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_hung_rex_is_killed_at_the_deadline() {
+        let t0 = Instant::now();
+        let e = fake("sleep")
+            .run_within(&["30"], Duration::from_millis(100))
+            .unwrap_err();
+        assert!(e.to_string().contains("no answer"), "{e}");
+        assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn output_larger_than_a_pipe_buffer_is_read_and_failures_carry_stderr() {
+        let big = fake("sh")
+            .run_within(
+                &["-c", "head -c 300000 /dev/zero | tr '\\0' x"],
+                Duration::from_secs(20),
+            )
+            .unwrap();
+        assert_eq!(big.len(), 300_000);
+        let e = fake("sh")
+            .run_within(&["-c", "echo boom >&2; exit 3"], Duration::from_secs(20))
+            .unwrap_err();
+        assert!(e.to_string().contains("boom"), "{e}");
     }
 }

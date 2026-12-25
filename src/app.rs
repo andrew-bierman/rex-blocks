@@ -40,7 +40,11 @@ pub enum Effect {
     Rerun(String),
     /// Capture the origin pane for the selected block.
     LoadLive,
-    BookmarksChanged,
+    /// The entry `id` was starred (`on`) or unstarred.
+    BookmarkToggled {
+        id: String,
+        on: bool,
+    },
 }
 
 /// Result of a live capture for one entry.
@@ -85,6 +89,10 @@ pub struct App {
     pub status: String,
     /// Mode to return to after the re-run confirmation.
     pub confirm_from: Mode,
+    /// The command (and its recorded cwd) the confirmation prompt asked about.
+    /// Pinned when the prompt opens so a ledger row arriving before the answer
+    /// cannot swap in a different, unvetted command.
+    pub pending_rerun: Option<(String, Option<String>)>,
     matcher: Matcher,
 }
 
@@ -108,6 +116,7 @@ impl App {
             live: None,
             status: String::new(),
             confirm_from: Mode::List,
+            pending_rerun: None,
             matcher: Matcher::new(Config::DEFAULT),
         }
     }
@@ -179,13 +188,15 @@ impl App {
     }
 
     /// Add new entries (ignoring ids already shown). Follows the newest block
-    /// when the selection was already on it.
+    /// when the selection was already on it, but only while browsing the list:
+    /// an open detail view or re-run prompt stays on the entry it was opened for.
     pub fn push(&mut self, new: Vec<Entry>) {
         if new.is_empty() {
             return;
         }
         let vis = self.visible();
-        let following = vis.is_empty() || self.selected + 1 >= vis.len();
+        let following = matches!(self.mode, Mode::List | Mode::Search)
+            && (vis.is_empty() || self.selected + 1 >= vis.len());
         self.keep_selection(|a| {
             for e in new {
                 if a.ids.insert(e.id.clone()) {
@@ -193,6 +204,12 @@ impl App {
                 }
             }
             if a.entries.len() > a.max_entries {
+                // A tailer reset re-emits rows that were evicted earlier; they
+                // arrive after newer ones, so order by time before dropping
+                // "the oldest" or the newest rows would be the ones lost.
+                if !a.entries.is_sorted_by(|x, y| x.ts <= y.ts) {
+                    a.entries.sort_by(|x, y| x.ts.total_cmp(&y.ts));
+                }
                 let n = a.entries.len() - a.max_entries;
                 for e in a.entries.drain(..n) {
                     a.ids.remove(&e.id);
@@ -230,7 +247,9 @@ impl App {
     /// the sliced live capture when that is the shown source).
     pub fn output_text(&mut self) -> Option<String> {
         if self.mode == Mode::Detail && self.source == Source::Live {
-            let live = self.live.as_ref()?;
+            let id = self.selected_entry().map(|e| e.id.clone())?;
+            // A capture taken for another entry must not be copied as this one's output.
+            let live = self.live.as_ref().filter(|l| l.entry_id == id)?;
             return live.lines.as_ref().ok().map(|l| l.join("\n"));
         }
         self.selected_entry().and_then(|e| e.snippet.clone())
@@ -240,6 +259,9 @@ impl App {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Effect::Quit;
         }
+        // A status describes the previous key's outcome; `main::apply` sets the
+        // next one after this returns.
+        self.status.clear();
         match self.mode {
             Mode::Search => self.search_key(key),
             Mode::ConfirmRerun => self.confirm_key(key),
@@ -266,9 +288,10 @@ impl App {
 
     fn confirm_key(&mut self, key: KeyEvent) -> Effect {
         self.mode = self.confirm_from;
+        let pending = self.pending_rerun.take();
         match key.code {
-            KeyCode::Char('y') | KeyCode::Enter => match self.selected_entry() {
-                Some(e) => Effect::Rerun(e.cmd.clone()),
+            KeyCode::Char('y') | KeyCode::Enter => match pending {
+                Some((cmd, _)) => Effect::Rerun(cmd),
                 None => Effect::None,
             },
             _ => {
@@ -307,10 +330,14 @@ impl App {
             KeyCode::Char('g') | KeyCode::Home => self.selected = 0,
             KeyCode::Char('G') | KeyCode::End => self.selected = n.saturating_sub(1),
             KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => return self.expand(),
-            KeyCode::Char('/') => self.mode = Mode::Search,
-            KeyCode::Char('f') => self.keep_selection(|a| a.filters.failed = !a.filters.failed),
-            KeyCode::Char('a') => self.keep_selection(|a| a.filters.agent = !a.filters.agent),
-            KeyCode::Char('m') => {
+            KeyCode::Char('/') if !detail => self.mode = Mode::Search,
+            KeyCode::Char('f') if !detail => {
+                self.keep_selection(|a| a.filters.failed = !a.filters.failed)
+            }
+            KeyCode::Char('a') if !detail => {
+                self.keep_selection(|a| a.filters.agent = !a.filters.agent)
+            }
+            KeyCode::Char('m') if !detail => {
                 self.keep_selection(|a| a.filters.bookmarked = !a.filters.bookmarked)
             }
             _ => {}
@@ -319,8 +346,9 @@ impl App {
     }
 
     fn scroll_by(&mut self, d: isize) {
-        let max = self.detail_lines().len().saturating_sub(1);
-        self.scroll = self.scroll.min(max).saturating_add_signed(d).min(max);
+        // In wrapped rows, which only the draw knows: `ui::detail` clamps this
+        // to the last full screen on every frame.
+        self.scroll = self.scroll.saturating_add_signed(d);
     }
 
     fn expand(&mut self) -> Effect {
@@ -356,18 +384,26 @@ impl App {
         let Some(id) = self.selected_entry().map(|e| e.id.clone()) else {
             return Effect::None;
         };
+        let on = !self.bookmarks.contains(&id);
         self.keep_selection(|a| {
-            if !a.bookmarks.remove(&id) {
-                a.bookmarks.insert(id);
+            if on {
+                a.bookmarks.insert(id.clone());
+            } else {
+                a.bookmarks.remove(&id);
             }
         });
-        Effect::BookmarksChanged
+        Effect::BookmarkToggled { id, on }
+    }
+
+    /// Replace the stars (after merging with the file) and keep the selection.
+    pub fn set_bookmarks(&mut self, bookmarks: BTreeSet<String>) {
+        self.keep_selection(|a| a.bookmarks = bookmarks);
     }
 
     fn ask_rerun(&mut self) -> Effect {
-        let Some((cmd, cut)) = self
+        let Some((cmd, cwd, cut)) = self
             .selected_entry()
-            .map(|e| (e.cmd.clone(), e.cmd_truncated))
+            .map(|e| (e.cmd.clone(), e.cwd.clone(), e.cmd_truncated))
         else {
             return Effect::None;
         };
@@ -378,6 +414,7 @@ impl App {
                 "refusing to re-run: command contains control characters or newlines".into();
         } else {
             self.confirm_from = self.mode;
+            self.pending_rerun = Some((cmd, cwd));
             self.mode = Mode::ConfirmRerun;
         }
         Effect::None
@@ -448,11 +485,25 @@ mod tests {
     #[test]
     fn bookmark_toggle_and_filter() {
         let mut a = app();
-        assert_eq!(a.handle_key(key('b')), Effect::BookmarksChanged);
+        let id = a.selected_entry().unwrap().id.clone();
+        assert_eq!(
+            a.handle_key(key('b')),
+            Effect::BookmarkToggled {
+                id: id.clone(),
+                on: true
+            }
+        );
         a.handle_key(key('m'));
         assert_eq!(cmds(&mut a), ["echo done"]);
-        a.handle_key(key('b'));
+        assert_eq!(
+            a.handle_key(key('b')),
+            Effect::BookmarkToggled { id, on: false }
+        );
         assert!(a.visible().is_empty());
+        // Stars merged from the file replace the set and refresh the filter.
+        let other = a.entries[0].id.clone();
+        a.set_bookmarks([other].into());
+        assert_eq!(a.visible().len(), 1);
     }
 
     #[test]
@@ -550,6 +601,77 @@ mod tests {
         let again = many(50_000);
         a.push(again);
         assert_eq!(a.entries.len(), MAX_ENTRIES);
+        assert_eq!(
+            a.entries[0].cmd, "c30000",
+            "the oldest are the ones dropped"
+        );
+        assert_eq!(a.entries.last().unwrap().cmd, "c49999");
+        assert_eq!(a.selected_entry().unwrap().cmd, "c49999");
+    }
+
+    #[test]
+    fn rerun_runs_the_prompted_command_when_a_row_arrives_mid_confirm() {
+        let mut a = app();
+        a.handle_key(key('r'));
+        // Would be refused by `ask_rerun`; must not slip through the open prompt.
+        a.push(vec![
+            parse_line(r#"{"ts":9e9,"cmd":"a\nb","rex_block":"block:01-origin"}"#).unwrap(),
+        ]);
+        assert_eq!(a.handle_key(key('y')), Effect::Rerun("echo done".into()));
+        assert_eq!(a.pending_rerun, None);
+    }
+
+    #[test]
+    fn detail_stays_on_its_entry_when_new_rows_arrive() {
+        let mut a = app();
+        a.handle_key(key('l'));
+        a.push(many(1));
+        assert_eq!(a.mode, Mode::Detail);
+        assert_eq!(a.selected_entry().unwrap().cmd, "echo done");
+        // Back in the list, a selection on the newest row follows again.
+        a.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        a.handle_key(key('G'));
+        a.push(many(2));
+        assert_eq!(a.selected_entry().unwrap().cmd, "c1");
+    }
+
+    #[test]
+    fn copy_output_ignores_a_live_capture_of_another_entry() {
+        let mut a = app();
+        a.handle_key(key('l'));
+        a.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(a.source, Source::Live);
+        a.live = Some(Live {
+            entry_id: "someone-else".into(),
+            lines: Ok(vec!["stale".into()]),
+            repeated: false,
+        });
+        assert_eq!(a.output_text(), None);
+        let id = a.selected_entry().unwrap().id.clone();
+        a.live.as_mut().unwrap().entry_id = id;
+        assert_eq!(a.output_text().as_deref(), Some("stale"));
+    }
+
+    #[test]
+    fn status_is_cleared_by_the_next_key() {
+        let mut a = app();
+        a.handle_key(key('r'));
+        a.handle_key(key('n'));
+        assert_eq!(a.status, "re-run cancelled");
+        a.handle_key(key('j'));
+        assert_eq!(a.status, "");
+    }
+
+    #[test]
+    fn filter_and_search_keys_do_nothing_in_detail() {
+        let mut a = app();
+        a.handle_key(key('l'));
+        for c in ['f', 'a', 'm', '/'] {
+            a.handle_key(key(c));
+        }
+        assert_eq!(a.mode, Mode::Detail);
+        assert_eq!(a.visible().len(), 7);
+        assert_eq!(a.selected_entry().unwrap().cmd, "echo done");
     }
 
     #[test]

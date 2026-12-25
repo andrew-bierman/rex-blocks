@@ -46,7 +46,27 @@ eq(M.pick_failed("no_client"), true, "no_client is reported")
 eq(M.pick_failed(nil), false, "no reason is quiet")
 local la = M.list_argv({ binary = "b", pick_limit = 5 }, "S", "B", { failed = true, ledger = "/l" })
 eq(table.concat(la, " "), "b --list --json --session S --origin B --limit 5 --ledger /l --failed", "list argv")
-eq(table.concat(M.type_argv({ binary = "b" }, "S", "B", "ls -l"), "|"), "b|--type-command|ls -l|--session|S|--origin|B", "type argv")
+eq(table.concat(M.type_argv({ binary = "b" }, "S", "B", "ls -l"), "|"), "b|--type-command=ls -l|--session|S|--origin|B", "type argv")
+eq(M.type_argv({ binary = "b" }, "S", "B", "-la")[2], "--type-command=-la", "hyphen command stays one argv element")
+eq(M.list_argv({ binary = "b", pick_limit = 5.0 }, "S", "B", {})[9], "5", "float pick_limit prints as an integer")
+do
+  local base = { renderer = "tui", transparent = false }
+  local function rejects(extra, what)
+    local o = {}
+    for k, v in pairs(base) do o[k] = v end
+    for k, v in pairs(extra) do o[k] = v end
+    eq(pcall(M.validate_opts, o), false, what)
+  end
+  eq(pcall(M.validate_opts, base), true, "minimal opts are valid")
+  eq(pcall(M.validate_opts, { renderer = "tui", transparent = false, capture_format = "vt",
+    wl_copy = true, pick_limit = 500, ledger = "~/l" }), true, "good sidecar opts are valid")
+  rejects({ capture_format = "ansi" }, "unknown capture_format rejected")
+  rejects({ wl_copy = "false" }, "string wl_copy rejected")
+  rejects({ pick_limit = 0 }, "zero pick_limit rejected")
+  rejects({ pick_limit = 2.5 }, "fractional pick_limit rejected")
+  rejects({ pick_limit = "5" }, "string pick_limit rejected")
+  rejects({ ledger = 123 }, "numeric ledger rejected")
+end
 
 local argv = M.argv({ binary = "/b/rex-blocks", ledger = "/l.jsonl", capture_format = "vt", wl_copy = true }, "S", "B")
 eq(table.concat(argv, " "), "/b/rex-blocks --session S --origin B --ledger /l.jsonl --capture-format vt --wl-copy", "argv")

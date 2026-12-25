@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseLedgerLine, readLedgerSnapshot, stripAnsiAndControl } from "../src/ledger";
+import { snapshotSignature } from "../src/server";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "../../..");
 const LEGACY_FIXTURE = path.join(REPO_ROOT, "fixtures", "ledger.jsonl");
@@ -70,5 +71,48 @@ describe("ledger reader", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("flags commands the hook truncated", () => {
+    const cut = parseLedgerLine('{"v":1,"ts":1795500000000,"cmd":"rm -rf /tm","block":"b","trunc":true}');
+    const whole = parseLedgerLine('{"v":1,"ts":1795500000000,"cmd":"ls","block":"b"}');
+    expect(cut.status === "entry" && cut.entry.cmdTruncated).toBe(true);
+    expect(whole.status === "entry" && whole.entry.cmdTruncated).toBe(false);
+  });
+
+  test("a directory named like a day file is ignored, not read", () => {
+    const base = path.join(os.homedir(), ".cache", "rex-pixel", "tmp");
+    fs.mkdirSync(base, { recursive: true });
+    const dir = fs.mkdtempSync(path.join(base, "ledger-eisdir-"));
+    try {
+      fs.mkdirSync(path.join(dir, "2026-12-01.jsonl"));
+      fs.writeFileSync(
+        path.join(dir, "2026-12-02.jsonl"),
+        JSON.stringify({ id: "k1", ts: 10, cmd: "echo 1", block: "b1" }) + "\n",
+      );
+      const snap = readLedgerSnapshot(dir, "s1", "b1");
+      expect(snap.blocks.map((b) => b.cmd)).toEqual(["echo 1"]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("signature changes when an earlier block completes", () => {
+    const row = (extra: object) =>
+      parseLedgerLine(JSON.stringify({ ts: 10, cmd: "sleep 1", block: "b1", ...extra }));
+    const blocks = (first: object) =>
+      [row({ id: "k1", ...first }), row({ id: "k2", ts: 11 })].flatMap((r) =>
+        r.status === "entry" ? [r.entry] : [],
+      );
+    const snap = (first: object) => ({
+      session: "s1",
+      origin: "b1",
+      blocks: blocks(first),
+      skipped: 0,
+      olderHistoryNotLoaded: false,
+    });
+    const running = snapshotSignature(snap({}));
+    expect(snapshotSignature(snap({}))).toBe(running);
+    expect(snapshotSignature(snap({ end: 12, exit: 0 }))).not.toBe(running);
   });
 });

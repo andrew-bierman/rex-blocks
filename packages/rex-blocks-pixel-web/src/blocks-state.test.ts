@@ -57,6 +57,10 @@ describe("blocks-state", () => {
     expect(formatDuration({ ts: 10, end: 12, durMs: 2000 })).toBe("2s");
     expect(formatDuration({ ts: 10, end: 135, durMs: 125000 })).toBe("2m5s");
     expect(formatDuration({ ts: 10, end: null, durMs: null })).toBeNull();
+    // Rounding must not produce "1000ms", "60s" or "1m60s".
+    expect(formatDuration({ ts: 0, end: null, durMs: 999.6 })).toBe("1s");
+    expect(formatDuration({ ts: 0, end: null, durMs: 59960 })).toBe("1m0s");
+    expect(formatDuration({ ts: 0, end: null, durMs: 119600 })).toBe("2m0s");
   });
 
   test("formatTimestamp returns non-empty string for valid epoch seconds", () => {
