@@ -119,6 +119,10 @@ busy pane received staging input.
 
 The smoke uses synthetic rows. To verify the live hook, open a fresh Bash 5 pane on the test server. Source the pinned hook with `REX_LEDGER_DIR` set to the isolated Ledger directory. Run `echo rex-blocks-fresh-pane` and `false`, then check the daily JSONL for the pane's `block` and `session` and exit codes 0 and 1. Confirm the installed sidecar shows both records with `--list --origin BLOCK --session SESSION --ledger "$proof/ledger"`. Run `rex do blocks_open -s SESSION -b BLOCK` and confirm the split shows the recorded commands. End the dedicated test session and stop the recorded test server PID.
 
+## Publish
+
+Bump the version in `Cargo.toml` and `Cargo.lock` in a PR and complete the checks on this page before merging it. Merging publishes: the [release workflow](../.github/workflows/release.yml) reruns CI on the merged commit, then creates the `v<version>` tag and a GitHub release with generated notes. A version containing a hyphen becomes a prerelease. Pushes that leave the version alone release nothing. If a run fails, rerun it or merge a fix; the next push to `main` retries while the tag is missing. Pushing a matching `v*` tag by hand also publishes, after the same CI.
+
 ## Install or recover
 
 After the roadmap gates are satisfied, use the pinned source commit and the [README installation instructions](../README.md#install). Retain the previously verified source checkout, binary, and Rex configuration before changing the active install. To recover, point `package.path` and `binary` back to the matching prior checkout and binary. On the intended server, check the restored configuration, reload it, and confirm both Blocks actions and a Ledger-backed split. For the preview baseline, the verified source pair is [Rex Blocks `a38d4f7`](https://github.com/andrew-bierman/rex-blocks/tree/a38d4f7ad668375e0e07fad8dfd4371e361630ca) and [rex-ledger `9746751`](https://github.com/andrew-bierman/rex-ledger/tree/97467518d3a51d21c1b6ab774b2d752c77d9e3c9).
