@@ -32,7 +32,11 @@ pub fn draw(f: &mut Frame, app: &mut App, view: &View) {
     // The re-run prompt and status messages exist only in the footer, so a
     // short pane gives up a body row for them instead of hiding them.
     let must_show = app.mode == Mode::ConfirmRerun || !app.status.is_empty();
-    let foot_h: u16 = if area.height < 6 {
+    let foot_h: u16 = if app.mode == Mode::ConfirmRerun && area.height >= 6 {
+        // As tall as the prompt needs, keeping one body row.
+        let need = confirm_rows(app, area.width as usize, usize::MAX).len();
+        need.min((area.height - head_h - 1) as usize) as u16
+    } else if area.height < 6 {
         u16::from(must_show && area.height >= 2)
     } else if area.height < 10 {
         1
@@ -292,39 +296,13 @@ fn footer(app: &mut App, width: u16, height: u16) -> Paragraph<'static> {
             }
         }
         Mode::ConfirmRerun => {
-            let (cmd, cwd) = app
-                .pending_rerun
-                .clone()
-                .map(|(cmd, cwd)| (cmd, cwd.unwrap_or_else(|| "unknown".into())))
-                .unwrap_or_default();
-            if height <= 1 {
-                let msg = truncate_str(
-                    &format!("Re-run `{cmd}`? y/Enter confirm · Esc cancel"),
-                    width as usize,
-                );
-                return Paragraph::new(Line::styled(msg, Style::new().yellow().bold()));
-            }
-            if height == 2 {
-                return Paragraph::new(vec![
-                    Line::styled(
-                        truncate_str(
-                            &format!("Re-run `{cmd}` in current dir ({cwd})?"),
-                            width as usize,
-                        ),
-                        Style::new().yellow().bold(),
-                    ),
-                    Line::raw("y/Enter confirm · any other key cancel"),
-                ]);
-            }
-            return Paragraph::new(vec![
-                Line::styled(format!("Re-run `{cmd}` in the origin pane?"), Style::new().yellow().bold()),
-                Line::styled(
-                    format!("It runs in the pane's CURRENT directory, not the recorded one ({cwd}); any text already typed at the prompt is cleared first."),
-                    Style::new().yellow(),
-                ),
-                Line::raw("y/Enter confirm · any other key cancel"),
-            ])
-            .wrap(Wrap { trim: true });
+            let rows = confirm_rows(app, width as usize, height as usize);
+            let bold = Style::new().yellow().bold();
+            return Paragraph::new(
+                rows.into_iter()
+                    .map(|r| Line::styled(r, bold))
+                    .collect::<Vec<_>>(),
+            );
         }
         Mode::Detail => {
             if compact {
@@ -378,6 +356,87 @@ fn footer(app: &mut App, width: u16, height: u16) -> Paragraph<'static> {
         Line::styled(hints, Style::new().dark_gray()),
     ])
     .wrap(Wrap { trim: true })
+}
+
+/// The re-run prompt in at most `height` rows. What must survive a small pane
+/// comes first: how to answer, then the command. A command that does not fit
+/// loses its middle, marked, so its end (`; rm -rf x`) is never hidden silently.
+fn confirm_rows(app: &App, width: usize, height: usize) -> Vec<String> {
+    let (cmd, cwd) = app
+        .pending_rerun
+        .clone()
+        .map(|(cmd, cwd)| (cmd, cwd.unwrap_or_else(|| "unknown".into())))
+        .unwrap_or_default();
+    let fit = |pre: &str, post: &str, cols: usize| {
+        let room = cols.saturating_sub(Span::raw(format!("{pre}{post}")).width());
+        format!("{pre}{}{post}", cut_middle(&cmd, room))
+    };
+    if height <= 1 {
+        let post = if width >= 40 {
+            "`? y/Enter · Esc"
+        } else {
+            "`? y/Esc"
+        };
+        return vec![truncate_str(&fit("Re-run `", post, width), width)];
+    }
+    let mut rows = vec![truncate_str(
+        "y/Enter confirm · any other key cancel",
+        width,
+    )];
+    let left = height - 1;
+    let question = format!("Re-run `{cmd}` in the origin pane?");
+    let mut asked: Vec<String> = wrap_rows(&question, width)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    if asked.len() > left {
+        let short = fit("Re-run `", "`?", width.saturating_mul(left));
+        asked = wrap_rows(&short, width)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        asked.truncate(left);
+    }
+    rows.append(&mut asked);
+    let note = format!(
+        "Runs in the pane's CURRENT directory, not the recorded one ({cwd}); \
+         any text already typed at the prompt is cleared first."
+    );
+    rows.extend(wrap_rows(&note, width).into_iter().map(str::to_owned));
+    rows.truncate(height);
+    rows
+}
+
+/// `s` in at most `max` columns, dropping the middle and saying how much.
+fn cut_middle(s: &str, max: usize) -> String {
+    if Span::raw(s).width() <= max {
+        return s.to_owned();
+    }
+    let chars: Vec<char> = s.chars().collect();
+    let cols = |cs: &[char]| Span::raw(cs.iter().collect::<String>()).width();
+    let build = |keep: usize| {
+        let (head, tail) = (keep.div_ceil(2), keep / 2);
+        let hidden = chars.len() - keep;
+        (
+            chars[..head].iter().collect::<String>(),
+            chars[chars.len() - tail..].iter().collect::<String>(),
+            if max >= 30 {
+                format!("…[{hidden} hidden]…")
+            } else {
+                "…".into()
+            },
+        )
+    };
+    let mut keep = chars.len().saturating_sub(1).min(max);
+    while keep > 0 {
+        let (head, tail, mark) = build(keep);
+        let all: Vec<char> = format!("{head}{mark}{tail}").chars().collect();
+        if cols(&all) <= max {
+            return all.into_iter().collect();
+        }
+        keep -= 1;
+    }
+    "…".into()
 }
 
 fn truncate_str(s: &str, max_chars: usize) -> String {
@@ -585,6 +644,24 @@ mod tests {
         // The next key clears the status and the row goes back to the list.
         press(&mut app, 'k');
         assert!(!render_text(&mut app, 40, 5).contains("re-run cancelled"));
+    }
+
+    #[test]
+    fn rerun_prompt_always_shows_how_to_answer_and_the_end_of_the_command() {
+        let mut app = sample_app();
+        app.entries[0].cmd = format!("{}; rm -rf ~/x", "echo aaaa ".repeat(41));
+        press(&mut app, 'r');
+        for (w, h) in [(50, 14), (80, 14), (80, 24), (60, 8), (100, 30), (40, 6)] {
+            let out = render_text(&mut app, w, h);
+            assert!(out.contains("y/Enter confirm"), "{w}x{h}:\n{out}");
+            let joined: String = out.lines().map(|l| l.trim_end()).collect();
+            assert!(joined.contains("rm -rf ~/x"), "{w}x{h}:\n{out}");
+        }
+        // Too small for all of it: the cut is marked, not silent.
+        assert!(render_text(&mut app, 60, 6).contains("hidden]"));
+        for (w, h) in [(60, 5), (24, 4), (20, 2), (3, 6), (1, 1)] {
+            render_text(&mut app, w, h);
+        }
     }
 
     #[test]

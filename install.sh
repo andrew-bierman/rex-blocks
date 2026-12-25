@@ -4,7 +4,7 @@
 #   bash install.sh              # latest release tag
 #   REF=v0.1.0 bash install.sh   # a specific tag/branch/commit
 #   NO_BUILD=1 bash install.sh   # skip the mise build step
-# Env: REX_CONFIG_DIR (default ~/.config/rex), REPO_URL (default the GitHub repo), REF, NO_BUILD.
+# Env: REX_CONFIG_DIR (default ${XDG_CONFIG_HOME:-~/.config}/rex), REPO_URL (default the GitHub repo), REF, NO_BUILD.
 set -euo pipefail
 
 main() {
@@ -16,13 +16,15 @@ Idempotent: re-running updates the checkout. It never edits init.lua; it prints 
   bash install.sh              # latest release tag
   REF=v0.1.0 bash install.sh   # a specific tag/branch/commit
   NO_BUILD=1 bash install.sh   # skip the mise build step
-Env: REX_CONFIG_DIR (default ~/.config/rex), REPO_URL (default the GitHub repo), REF, NO_BUILD.
+Env: REX_CONFIG_DIR (default ${XDG_CONFIG_HOME:-~/.config}/rex), REPO_URL (default the GitHub repo), REF, NO_BUILD.
 USAGE
       exit 0 ;;
   esac
 
   REPO_URL="${REPO_URL:-https://github.com/andrew-bierman/rex-blocks}"
-  CONFIG_DIR="${REX_CONFIG_DIR:-$HOME/.config/rex}"
+  CONFIG_DIR="${REX_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/rex}"
+  # The printed snippet must work from any directory.
+  case "$CONFIG_DIR" in /*) ;; *) CONFIG_DIR="$PWD/$CONFIG_DIR" ;; esac
   PLUGIN_DIR="$CONFIG_DIR/plugins/rex-blocks"
 
   command -v git >/dev/null || { echo "git is required" >&2; exit 1; }

@@ -38,8 +38,10 @@ rex-blocks takes a path, `--ledger` / `ledger =` in `setup{}`:
 - a **single file** (path ends in `.jsonl` or is a file): tailed as is.
 
 In directory mode the reader loads at most the last 3 day files (and at most 8 MiB in
-total), tails the newest, and moves to a newer file as soon as one appears, reading the
-rest of the old one first. Day rollover loses nothing (tested). When older files or the
+total) and keeps tailing them, adding a newer file as soon as one appears. The hook names a
+file by each shell's local date, so rows can still arrive in a file that is not the newest.
+Day rollover loses nothing (tested). A file that cannot be read does not hide the others; the
+header counts it. When older files or the
 head of a large file were left out, the header shows `(older history not loaded)`.
 
 ## Fields

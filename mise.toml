@@ -43,3 +43,7 @@ run = "bash tests/install.sh"
 description = "Run isolated live smoke test against the installed rex CLI and running Rex server"
 depends = ["build"]
 run = "scripts/smoke.sh"
+
+[tasks.e2e]
+description = "Run the real-Rex E2E suite in disposable servers (same as CI)"
+run = "scripts/e2e"

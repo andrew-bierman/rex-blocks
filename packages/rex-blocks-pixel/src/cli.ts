@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -300,6 +300,9 @@ export function resolvePixelBinPath(pixelPkgDir: string): string | null {
   return fs.existsSync(binPath) ? binPath : null;
 }
 
+/** The window process, so that a signal to this one does not orphan it. */
+let hostChild: ChildProcess | null = null;
+
 async function runPixelHost(bridgeUrl: string, transparent: boolean, theme?: string): Promise<number> {
   const pixelPkgDir = findPixelPackageDir();
   const entry = resolvePixelAppEntry();
@@ -327,6 +330,7 @@ async function runPixelHost(bridgeUrl: string, transparent: boolean, theme?: str
         env,
       },
     );
+    hostChild = child;
     return new Promise<number>((resolve, reject) => {
       child.on("error", (err) => reject(err));
       child.on("close", (code, signal) => {
@@ -379,6 +383,7 @@ async function runPixelHost(bridgeUrl: string, transparent: boolean, theme?: str
       },
     );
 
+    hostChild = child;
     return await new Promise<number>((resolve, reject) => {
       child.on("error", (err) => {
         closeStderr();
@@ -417,17 +422,16 @@ async function main(): Promise<number> {
   });
 
   const shutdown = () => {
+    hostChild?.kill("SIGTERM");
     server.stop(true);
   };
 
-  process.on("SIGINT", () => {
-    shutdown();
-    process.exit(130);
-  });
-  process.on("SIGTERM", () => {
-    shutdown();
-    process.exit(143);
-  });
+  for (const [signal, code] of [["SIGHUP", 129], ["SIGINT", 130], ["SIGTERM", 143]] as const) {
+    process.on(signal, () => {
+      shutdown();
+      process.exit(code);
+    });
+  }
 
   if (parsed.command === "serve") {
     process.stdout.write(

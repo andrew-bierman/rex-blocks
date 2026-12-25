@@ -10,6 +10,9 @@ Standard verification targets via `mise`:
 - `mise run smoke`: standard live compatibility verify target. Builds the release `rex-blocks` binary and runs `scripts/smoke.sh`.
   - Prerequisites: `rex` on `PATH` and a running Rex server.
   - Isolation guarantees: runs in a throwaway headless session (`polish-rex-blocks`), kills only that session on exit, isolates `XDG_CACHE_HOME`, `XDG_DATA_HOME`, and `TMPDIR` to a per-run directory, and uses a fake `wl-copy` shim so the real clipboard and user sessions/bookmarks are untouched.
+- `scripts/e2e`: the real-Rex suite CI runs on every PR and push to `main`, on Rex 1.0.1 (API 31). Each harness starts its own disposable Rex server, so none of them touches yours. It needs `rex`, `cargo` and network access (the Amber check installs from GitHub).
+  - `tests/e2e_rex.py` is the quick part to run alone after `cargo build`: config check, Lua unit script, pane targeting, re-run, and `scripts/smoke.sh`, all inside one isolated server.
+- `luacheck init.lua lua tests`: Lua lint, also run by CI.
 
 ## Fresh Ledger compatibility check
 

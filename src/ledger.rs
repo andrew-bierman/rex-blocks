@@ -4,6 +4,7 @@
 //! Everything the rest of the program knows about ledger lines goes through
 //! [`parse_line_ex`]. Changing the on-disk format means changing only this file.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -133,8 +134,10 @@ pub fn parse_line_ex(line: &str) -> Parsed {
     let (Some(ts_raw), Some(cmd)) = (num("ts"), text("cmd")) else {
         return Parsed::Bad;
     };
-    let block = text("rex_block")
-        .or_else(|| text("block"))
+    // An empty id is the same as none: fall back to the other field.
+    let id_text = |k: &str| text(k).filter(|s| !s.is_empty());
+    let block = id_text("rex_block")
+        .or_else(|| id_text("block"))
         .unwrap_or_default();
     if block.is_empty() {
         return Parsed::Bad;
@@ -177,8 +180,8 @@ pub fn parse_line_ex(line: &str) -> Parsed {
         cwd: text("cwd").map(str::to_owned),
         cmd: cmd.to_owned(),
         host: text("host").map(str::to_owned),
-        session: text("rex_session")
-            .or_else(|| text("session"))
+        session: id_text("rex_session")
+            .or_else(|| id_text("session"))
             .map(str::to_owned),
         block: block.to_owned(),
         actor,
@@ -186,6 +189,14 @@ pub fn parse_line_ex(line: &str) -> Parsed {
         snippet_truncated,
         cmd_truncated: o.get("trunc").and_then(Value::as_bool).unwrap_or(false),
     }))
+}
+
+impl Entry {
+    /// The hook replaced a secret in `cmd` with this marker, so it is not the
+    /// command that ran: `export KEY=[REDACTED]` would overwrite the real key.
+    pub fn cmd_redacted(&self) -> bool {
+        self.cmd.contains("[REDACTED]")
+    }
 }
 
 #[cfg(test)]
@@ -438,14 +449,19 @@ impl Tailer {
 
 /// Reads a ledger: either one JSONL file, or a directory of daily files
 /// (`<dir>/commands/YYYY-MM-DD.jsonl`, or `<dir>/*.jsonl`). In directory mode
-/// the newest file is tailed and the reader moves on when a newer one appears,
-/// so midnight rollover loses nothing.
+/// the newest few files are all tailed. The hook names a file by each shell's
+/// own local date, so around midnight, or with shells in different time zones,
+/// rows keep arriving in a file that is not the newest.
 pub struct Ledger {
     root: PathBuf,
-    cur: Option<(PathBuf, Tailer)>,
+    /// Files being tailed, oldest first.
+    tails: Vec<Tailer>,
+    /// Every file noticed so far; one that is not here is new.
+    seen: HashSet<PathBuf>,
     retired: Stats,
     older_not_loaded: bool,
-    init_files: usize,
+    unreadable: usize,
+    max_files: usize,
     init_cap: u64,
 }
 
@@ -454,13 +470,15 @@ impl Ledger {
         Self::with_limits(root, INITIAL_FILES, INITIAL_CAP)
     }
 
-    fn with_limits(root: impl Into<PathBuf>, init_files: usize, init_cap: u64) -> Self {
+    fn with_limits(root: impl Into<PathBuf>, max_files: usize, init_cap: u64) -> Self {
         Ledger {
             root: root.into(),
-            cur: None,
+            tails: Vec::new(),
+            seen: HashSet::new(),
             retired: Stats::default(),
             older_not_loaded: false,
-            init_files,
+            unreadable: 0,
+            max_files,
             init_cap,
         }
     }
@@ -509,7 +527,7 @@ impl Ledger {
 
     pub fn stats(&self) -> Stats {
         let mut s = self.retired;
-        if let Some((_, t)) = &self.cur {
+        for t in &self.tails {
             s.add(t.stats);
         }
         s
@@ -521,50 +539,66 @@ impl Ledger {
         self.older_not_loaded
     }
 
+    /// Files that failed to read in the last poll while others succeeded.
+    pub fn unreadable(&self) -> usize {
+        self.unreadable
+    }
+
+    /// Everything appended since the last call, in time order when it came from
+    /// more than one file. A file that cannot be read does not hold back the
+    /// others: this fails only when no file could be read.
     pub fn poll(&mut self) -> io::Result<Vec<Entry>> {
         let files = self.files();
-        let mut out = Vec::new();
-        if files.is_empty() {
-            return Ok(out);
+        if self.seen.is_empty() {
+            let mut budget = self.init_cap;
+            for p in files.iter().rev().take(self.max_files) {
+                self.tails.push(Tailer::with_cap(p, budget));
+                let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                budget = budget.saturating_sub(size);
+                if budget == 0 {
+                    break;
+                }
+            }
+            self.tails.reverse();
+            self.older_not_loaded = self.tails.len() < files.len();
+        } else {
+            for p in files.iter().rev().take(self.max_files) {
+                if !self.seen.contains(p) {
+                    self.tails.push(Tailer::new(p));
+                }
+            }
+            self.tails.sort_by(|a, b| a.path.cmp(&b.path));
         }
-        match self.cur.is_some() {
-            false => {
-                let mut budget = self.init_cap;
-                let mut picked = Vec::new();
-                for p in files.iter().rev().take(self.init_files) {
-                    let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-                    picked.push((p.clone(), budget));
-                    budget = budget.saturating_sub(size);
-                    if budget == 0 {
-                        break;
-                    }
-                }
-                self.older_not_loaded = picked.len() < files.len();
-                let last = picked.len() - 1;
-                for (i, (p, cap)) in picked.into_iter().rev().enumerate() {
-                    let mut t = Tailer::with_cap(&p, cap);
-                    out.extend(t.poll()?);
+        self.seen.extend(files);
+
+        let mut out = Vec::new();
+        let (mut sources, mut failed, mut error) = (0, 0, None);
+        for t in &mut self.tails {
+            match t.poll() {
+                Ok(new) => {
+                    sources += usize::from(!new.is_empty());
+                    out.extend(new);
                     self.older_not_loaded |= t.history_cut;
-                    if i == last {
-                        self.cur = Some((p, t));
-                    } else {
-                        self.retired.add(t.stats);
-                    }
+                }
+                Err(e) => {
+                    failed += 1;
+                    error = Some(e);
                 }
             }
-            true => {
-                let newer: Vec<PathBuf> = {
-                    let (path, tail) = self.cur.as_mut().expect("cur is set");
-                    out.extend(tail.poll()?);
-                    files.iter().filter(|p| *p > &*path).cloned().collect()
-                };
-                for p in newer {
-                    let mut next = Tailer::new(&p);
-                    out.extend(next.poll()?);
-                    let (_, old) = self.cur.replace((p, next)).expect("cur is set");
-                    self.retired.add(old.stats);
-                }
-            }
+        }
+        if sources > 1 {
+            out.sort_by(|a, b| a.ts.total_cmp(&b.ts));
+        }
+        if let Some(e) = error
+            && failed == self.tails.len()
+        {
+            self.unreadable = 0;
+            return Err(e);
+        }
+        self.unreadable = failed;
+        let excess = self.tails.len().saturating_sub(self.max_files);
+        for t in self.tails.drain(..excess) {
+            self.retired.add(t.stats);
         }
         Ok(out)
     }
@@ -585,6 +619,7 @@ fn ino_of(_: &fs::Metadata) -> Option<u64> {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::path::Path;
 
     fn line(cmd: &str, block: &str, ts: f64) -> String {
         format!(r#"{{"ts":{ts},"cmd":"{cmd}","rex_block":"{block}"}}"#)
@@ -1141,5 +1176,66 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].cmd, "echo 'ok'");
         assert!(l.stats().total() >= 2);
+    }
+
+    #[test]
+    fn empty_ids_count_as_missing() {
+        let l = r#"{"ts":1,"cmd":"x","rex_block":"","block":"b","rex_session":""}"#;
+        let e = parse_line(l).unwrap();
+        assert_eq!((e.block.as_str(), e.session), ("b", None));
+    }
+
+    #[test]
+    fn rows_still_arrive_in_a_file_that_is_no_longer_the_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |day: &str, l: String| {
+            let mut f = fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(dir.path().join(day))
+                .unwrap();
+            writeln!(f, "{l}").unwrap();
+        };
+        write("2026-12-24.jsonl", line("first", "b", 1.0));
+        let mut l = Ledger::new(dir.path());
+        assert_eq!(l.poll().unwrap().len(), 1);
+        // A shell in another time zone opens tomorrow's file; this one keeps writing today's.
+        write("2026-12-25.jsonl", line("utc", "b", 3.0));
+        write("2026-12-24.jsonl", line("local", "b", 2.0));
+        let cmds = |es: Vec<Entry>| es.into_iter().map(|e| e.cmd).collect::<Vec<_>>();
+        assert_eq!(cmds(l.poll().unwrap()), ["local", "utc"], "in time order");
+        write("2026-12-24.jsonl", line("late", "b", 4.0));
+        assert_eq!(cmds(l.poll().unwrap()), ["late"]);
+        // Yesterday's file can also be created after today's.
+        write("2026-12-23.jsonl", line("behind", "b", 5.0));
+        assert_eq!(cmds(l.poll().unwrap()), ["behind"]);
+        assert!(l.poll().unwrap().is_empty());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_unreadable_day_file_does_not_hide_the_others() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b) = (
+            dir.path().join("2026-12-23.jsonl"),
+            dir.path().join("2026-12-24.jsonl"),
+        );
+        fs::write(&a, line("old", "b", 1.0) + "\n").unwrap();
+        fs::write(&b, line("new", "b", 2.0) + "\n").unwrap();
+        let mode = |p: &Path, m| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        mode(&b, 0o000);
+        if File::open(&b).is_ok() {
+            return; // running as root: nothing is unreadable
+        }
+        let mut l = Ledger::new(dir.path());
+        assert_eq!(l.poll().unwrap().len(), 1);
+        assert_eq!(l.unreadable(), 1);
+        mode(&b, 0o644);
+        assert_eq!(l.poll().unwrap()[0].cmd, "new");
+        assert_eq!(l.unreadable(), 0);
+        mode(&a, 0o000);
+        mode(&b, 0o000);
+        assert!(l.poll().is_err(), "nothing readable is an error");
     }
 }

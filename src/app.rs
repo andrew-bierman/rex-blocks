@@ -93,6 +93,11 @@ pub struct App {
     /// Pinned when the prompt opens so a ledger row arriving before the answer
     /// cannot swap in a different, unvetted command.
     pub pending_rerun: Option<(String, Option<String>)>,
+    /// The selection (id, and whether it was the newest row) from before a filter
+    /// or search matched nothing, so that clearing it goes back there.
+    held: Option<(String, bool)>,
+    /// Ledger files that could not be read (see `Ledger::unreadable`).
+    pub unreadable: usize,
     matcher: Matcher,
 }
 
@@ -117,6 +122,8 @@ impl App {
             status: String::new(),
             confirm_from: Mode::List,
             pending_rerun: None,
+            held: None,
+            unreadable: 0,
             matcher: Matcher::new(Config::DEFAULT),
         }
     }
@@ -165,6 +172,9 @@ impl App {
         if self.skipped > 0 {
             n.push(format!("{} lines skipped", self.skipped));
         }
+        if self.unreadable > 0 {
+            n.push(format!("{} ledger files unreadable", self.unreadable));
+        }
         if self.older_not_loaded || self.evicted > 0 {
             n.push("(older history not loaded)".into());
         }
@@ -178,13 +188,34 @@ impl App {
 
     /// Run `change`, then keep the same entry selected (or clamp).
     fn keep_selection(&mut self, change: impl FnOnce(&mut Self)) {
-        let id = self.selected_entry().map(|e| e.id.clone());
+        let newest = self.selected + 1 >= self.visible().len();
+        let current = self.selected_entry().map(|e| (e.id.clone(), newest));
+        let was_empty = current.is_none();
+        let kept = current.or_else(|| self.held.take());
         change(self);
         self.vis_cache = None;
         let vis = self.visible();
-        self.selected = id
-            .and_then(|id| vis.iter().position(|&i| self.entries[i].id == id))
-            .unwrap_or_else(|| self.selected.min(vis.len().saturating_sub(1)));
+        let last = vis.len().saturating_sub(1);
+        let found = kept
+            .as_ref()
+            .and_then(|(id, _)| vis.iter().position(|&i| self.entries[i].id == *id));
+        self.selected = match (&kept, found) {
+            (Some((_, true)), _) if was_empty => last,
+            (_, Some(at)) => at,
+            _ => self.selected.min(last),
+        };
+        if kept.is_some() && found.is_none() {
+            // The open block is gone from the list (unstarred under the starred
+            // filter, or evicted): do not show another one in its place.
+            for mode in [&mut self.mode, &mut self.confirm_from] {
+                if *mode == Mode::Detail {
+                    *mode = Mode::List;
+                }
+            }
+        }
+        if vis.is_empty() {
+            self.held = kept;
+        }
     }
 
     /// Add new entries (ignoring ids already shown). Follows the newest block
@@ -250,7 +281,13 @@ impl App {
             let id = self.selected_entry().map(|e| e.id.clone())?;
             // A capture taken for another entry must not be copied as this one's output.
             let live = self.live.as_ref().filter(|l| l.entry_id == id)?;
-            return live.lines.as_ref().ok().map(|l| l.join("\n"));
+            return live
+                .lines
+                .as_ref()
+                .ok()
+                .map(|l| l.join("\n"))
+                // An empty OSC 52 write can clear the clipboard.
+                .filter(|t| !t.is_empty());
         }
         self.selected_entry().and_then(|e| e.snippet.clone())
     }
@@ -262,10 +299,34 @@ impl App {
         // A status describes the previous key's outcome; `main::apply` sets the
         // next one after this returns.
         self.status.clear();
+        // Ctrl+R or Alt+Y is not `r` or `y`. (Both together is AltGr, which types text.)
+        let modified = key.modifiers.contains(KeyModifiers::CONTROL)
+            != key.modifiers.contains(KeyModifiers::ALT);
+        if modified && matches!(key.code, KeyCode::Char(_)) && self.mode != Mode::ConfirmRerun {
+            return Effect::None;
+        }
+        if modified && self.mode == Mode::ConfirmRerun {
+            return self.confirm_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        }
         match self.mode {
             Mode::Search => self.search_key(key),
             Mode::ConfirmRerun => self.confirm_key(key),
             Mode::List | Mode::Detail => self.browse_key(key),
+        }
+    }
+
+    /// Pasted text is only ever search input. Read as keys, a word such as
+    /// `library` would open the re-run prompt (`r`) and answer it (`y`).
+    pub fn handle_paste(&mut self, text: &str) {
+        self.status.clear();
+        match self.mode {
+            Mode::Search => self.keep_selection(|a| {
+                a.query.extend(text.chars().filter(|c| !c.is_control()));
+            }),
+            Mode::ConfirmRerun => {
+                self.confirm_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+            }
+            Mode::List | Mode::Detail => self.status = "paste ignored; press / to search".into(),
         }
     }
 
@@ -401,14 +462,20 @@ impl App {
     }
 
     fn ask_rerun(&mut self) -> Effect {
-        let Some((cmd, cwd, cut)) = self
-            .selected_entry()
-            .map(|e| (e.cmd.clone(), e.cwd.clone(), e.cmd_truncated))
-        else {
+        let Some((cmd, cwd, cut, redacted)) = self.selected_entry().map(|e| {
+            (
+                e.cmd.clone(),
+                e.cwd.clone(),
+                e.cmd_truncated,
+                e.cmd_redacted(),
+            )
+        }) else {
             return Effect::None;
         };
         if cut {
             self.status = "refusing to re-run: the ledger truncated this command".into();
+        } else if redacted {
+            self.status = "refusing to re-run: the ledger redacted part of this command".into();
         } else if cmd.chars().any(char::is_control) {
             self.status =
                 "refusing to re-run: command contains control characters or newlines".into();
@@ -553,6 +620,96 @@ mod tests {
         a.handle_key(key('r'));
         assert_eq!(a.mode, Mode::List);
         assert!(a.status.contains("truncated"));
+    }
+
+    #[test]
+    fn rerun_refuses_redacted_commands() {
+        let mut a = App::new(BTreeSet::new());
+        a.push(vec![
+            parse_line(r#"{"v":1,"ts":1,"cmd":"export K=[REDACTED]","trunc":false,"block":"b"}"#)
+                .unwrap(),
+        ]);
+        a.handle_key(key('r'));
+        assert_eq!(a.mode, Mode::List);
+        assert!(a.status.contains("redacted"), "{}", a.status);
+    }
+
+    #[test]
+    fn pasted_text_and_ctrl_keys_never_rerun() {
+        let mut a = app();
+        a.handle_paste("library\n");
+        assert_eq!((a.mode, a.pending_rerun.clone()), (Mode::List, None));
+        a.handle_key(key('r'));
+        a.handle_paste("y\n");
+        assert_eq!((a.mode, a.pending_rerun.clone()), (Mode::List, None));
+
+        let ctrl = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL);
+        a.handle_key(ctrl('r'));
+        assert_eq!(a.mode, Mode::List);
+        a.handle_key(key('r'));
+        assert_eq!(a.handle_key(ctrl('y')), Effect::None);
+        assert_eq!(a.mode, Mode::List);
+
+        a.handle_key(key('/'));
+        a.handle_paste("cargo\n");
+        a.handle_key(ctrl('u'));
+        assert_eq!((a.mode, a.query.as_str()), (Mode::Search, "cargo"));
+    }
+
+    #[test]
+    fn unstarring_the_open_block_under_the_starred_filter_returns_to_the_list() {
+        let mut a = app();
+        a.handle_key(key('b'));
+        a.handle_key(key('k'));
+        a.handle_key(key('b'));
+        a.handle_key(key('m'));
+        a.handle_key(key('l'));
+        assert_eq!(a.mode, Mode::Detail);
+        a.handle_key(key('b'));
+        assert_eq!(a.mode, Mode::List);
+        assert_eq!(a.visible().len(), 1);
+    }
+
+    #[test]
+    fn a_filter_that_matches_nothing_does_not_lose_the_selection() {
+        let mut a = App::new(BTreeSet::new());
+        a.push(many(100));
+        a.handle_key(key('f'));
+        assert!(a.visible().is_empty());
+        // The newest row was selected, so the selection still follows.
+        let mut row = many(1);
+        row[0].id = "new".into();
+        row[0].ts = 100.0;
+        row[0].cmd = "new".into();
+        a.push(row);
+        a.handle_key(key('f'));
+        assert_eq!(a.selected_entry().unwrap().cmd, "new");
+
+        for _ in 0..50 {
+            a.handle_key(key('k'));
+        }
+        let at = a.selected_entry().unwrap().id.clone();
+        a.handle_key(key('/'));
+        for c in "zzz".chars() {
+            a.handle_key(key(c));
+        }
+        assert!(a.visible().is_empty());
+        a.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(a.selected_entry().unwrap().id, at);
+    }
+
+    #[test]
+    fn a_command_without_output_has_nothing_to_copy() {
+        let mut a = app();
+        a.handle_key(key('l'));
+        a.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        let entry_id = a.selected_entry().unwrap().id.clone();
+        a.live = Some(Live {
+            entry_id,
+            lines: Ok(Vec::new()),
+            repeated: false,
+        });
+        assert_eq!(a.output_text(), None);
     }
 
     #[test]
