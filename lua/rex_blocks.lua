@@ -2,7 +2,7 @@
 --
 -- Registers two actions:
 --   blocks_open  open the sidecar in a split next to a pane
---   blocks_pick  palette-only fallback, works without the sidecar
+--   blocks_pick  palette-only fallback, opens no split (still runs the binary for --list)
 --
 -- Docs cited next to each rex.* call. Pages (all under https://www.superlogical.com/rex/docs/):
 --   [actions]  customize/actions.md       (rex.action, args, ctx, rex.ui.pick)
@@ -53,10 +53,32 @@ end
 local function default_exists(path)
   local f = io.open(path, "rb")
   if f then
+    -- A directory opens fine but cannot be read; keep looking past it.
+    local first = f:read(1)
     f:close()
-    return true
+    return first ~= nil
   end
   return false
+end
+
+-- Why a rex.exec call failed. A timeout or a silent exit leaves stderr empty.
+local function why(r, err)
+  if r == nil then return tostring(err) end
+  if r.timed_out then return "timed out" end
+  if type(r.stderr) == "string" and r.stderr:match("%S") then return r.stderr end
+  return "exit " .. tostring(r.code)
+end
+
+-- Shorten display text to at most `max` bytes without splitting a UTF-8 character.
+local function clip(text, max)
+  if #text <= max then return text end
+  local cut = max
+  while cut > 0 do
+    local b = text:byte(cut + 1)
+    if b < 0x80 or b >= 0xC0 then break end
+    cut = cut - 1
+  end
+  return text:sub(1, cut) .. "…"
 end
 
 -- Resolve a bare binary name (e.g. "rex-blocks") under minimal launchd/systemd
@@ -222,9 +244,12 @@ end
 -- shown newest first). The sidecar binary does all ledger parsing and
 -- filtering (schema, junk, control characters), so there is exactly one
 -- definition of what a ledger entry is. Pure; never calls rex.ui.
+-- Rex also refuses a prompt over 512 KiB of JSON, so long text is shortened for display
+-- (the full command is still what gets typed) and the oldest rows that do not fit are left out.
 -- Returns items, commands (id -> command text).
+local PICK_TEXT, PICK_BYTES = 300, 480 * 1024
 function M.pick_items(lines, limit)
-  local items, cmds = {}, {}
+  local items, cmds, used = {}, {}, 0
   for i = #lines, 1, -1 do
     if limit and #items >= limit then break end
     -- [scripts] rex.json.decode reads JSON; pcall because a stray line must not abort the picker.
@@ -233,14 +258,17 @@ function M.pick_items(lines, limit)
       local id = tostring(#items + 1)
       local sub = type(e.cwd) == "string" and e.cwd or ""
       if type(e.snippet_line) == "string" then sub = sub .. "  |  " .. e.snippet_line end
-      items[#items + 1] = {
+      local item = {
         id = id,
-        title = e.cmd,
-        subtitle = sub,
+        title = clip(e.cmd, PICK_TEXT),
+        subtitle = clip(sub, PICK_TEXT),
         -- [actions] "Asking for a Choice": icon must be one of the listed names.
         icon = "terminal",
         detail = (type(e.exit) ~= "number") and "" or (e.exit == 0 and "ok" or ("exit " .. tostring(e.exit))),
       }
+      used = used + #rex.json.encode(item) + 1
+      if used > PICK_BYTES then break end
+      items[#items + 1] = item
       cmds[id] = e.cmd
     end
   end
@@ -280,7 +308,8 @@ function M.resolve_origin(ctx, args, action)
   if origin == nil then error(action .. ": no origin block; pass block=ID", 0) end
   -- A full block ID scopes the search to the session that holds it; other names are
   -- looked up in the caller's session. [api] target.resolve
-  local scopes = { origin, ctx.session_id }
+  -- Only a full ID may be the scope: Rex would read a label there as a session's label.
+  local scopes = { origin:match("^block:") and origin or nil, ctx.session_id }
   local answered, reason = false, nil
   for i = 1, 2 do
     if scopes[i] ~= nil then
@@ -336,7 +365,7 @@ function M.setup(user, plugin)
         local probe, perr = rex.exec({ pixel_bin, "--version" }, { timeout = 3 })
         if probe == nil or not probe.ok then
           error("blocks_open: pixel binary not usable at " .. tostring(pixel_bin) .. ": " ..
-            tostring(perr or (probe and probe.stderr)), 0)
+            why(probe, perr), 0)
         end
         o.bin = pixel_bin
         use_pixel = true
@@ -353,7 +382,7 @@ function M.setup(user, plugin)
         local probe, perr = rex.exec({ o.binary, "--version" }, { timeout = 3 })
         if probe == nil or not probe.ok then
           error("blocks_open: binary not usable at " .. tostring(o.binary) .. ": " ..
-            tostring(perr or (probe and probe.stderr)), 0)
+            why(probe, perr), 0)
         end
       end
 
@@ -394,7 +423,7 @@ function M.setup(user, plugin)
   rex.action{
     name = "blocks_pick",
     title = "Blocks: Pick a Command",
-    description = "Palette-only list of this pane's recent commands; the choice is typed at the prompt without Enter. No sidecar needed.",
+    description = "Palette-only list of this pane's recent commands; the choice is typed at the prompt without Enter. Opens no split.",
     category = "Blocks",
     keywords = "blocks warp commands history ledger",
     args = { block = "string?", ledger = "string?", failed = "boolean?", agent = "boolean?" },
@@ -404,8 +433,8 @@ function M.setup(user, plugin)
       o.binary = M.resolve_binary(opts.binary, { prefix = prefix })
       -- [scripts] rex.exec runs a program with no shell and returns { ok, code, stdout, stderr }.
       local r, xerr = rex.exec(M.list_argv(o, session, origin, args), { timeout = 10 })
-      if r == nil then error("blocks_pick: cannot run " .. tostring(o.binary) .. ": " .. tostring(xerr), 0) end
-      if not r.ok then error("blocks_pick: " .. tostring(o.binary) .. " failed: " .. tostring(r.stderr), 0) end
+      if r == nil then error("blocks_pick: cannot run " .. tostring(o.binary) .. ": " .. why(r, xerr), 0) end
+      if not r.ok then error("blocks_pick: " .. tostring(o.binary) .. " failed: " .. why(r), 0) end
       local lines = {}
       for line in r.stdout:gmatch("[^\n]+") do lines[#lines + 1] = line end
       local items, cmds = M.pick_items(lines, opts.pick_limit)
@@ -427,7 +456,7 @@ function M.setup(user, plugin)
       -- is running, clears the line, and reads it back before leaving it unexecuted.
       local t, terr = rex.exec(M.type_argv(o, session, origin, cmds[id]), { timeout = 10 })
       if t == nil then error("blocks_pick: cannot run " .. tostring(o.binary) .. ": " .. tostring(terr), 0) end
-      if not t.ok then error("blocks_pick: " .. tostring(t.stderr), 0) end
+      if not t.ok then error("blocks_pick: " .. why(t), 0) end
       return { typed = cmds[id] }
     end,
   }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
@@ -37,6 +37,9 @@ const FILTER_OPTIONS: { id: FilterMode; label: string }[] = [
   { id: "human", label: "Human" },
 ];
 
+/** Cards mounted at first, and added by each "Show more". */
+const PAGE = 200;
+
 export function BlocksApp() {
   useBlocksTheme();
   const [snapshot, setSnapshot] = useState<BlocksSnapshot | null>(null);
@@ -44,7 +47,8 @@ export function BlocksApp() {
   const [filter, setFilter] = useState<FilterMode>("all");
   const [query, setQuery] = useState("");
   const [defaultExpanded, setDefaultExpanded] = useState(false);
-  const [overrides, setOverrides] = useState<Record<string, boolean>>({});
+  const [overrides, setOverrides] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [limit, setLimit] = useState(PAGE);
 
   useEffect(() => {
     const token = resolveAuthToken();
@@ -100,15 +104,15 @@ export function BlocksApp() {
 
   const toggleAll = () => {
     setDefaultExpanded((prev) => !prev);
-    setOverrides({});
+    setOverrides(new Map());
   };
 
-  const toggleOne = (id: string) => {
-    setOverrides((prev) => {
-      const current = prev[id] ?? defaultExpanded;
-      return { ...prev, [id]: !current };
-    });
-  };
+  const toggleOne = useCallback(
+    (id: string) => {
+      setOverrides((prev) => new Map(prev).set(id, !(prev.get(id) ?? defaultExpanded)));
+    },
+    [defaultExpanded],
+  );
 
   return (
     <div className="blocks-container min-h-screen flex flex-col bg-canvas text-foreground overflow-x-hidden">
@@ -205,9 +209,10 @@ export function BlocksApp() {
           </div>
         )}
 
-        {snapshot && (snapshot.skipped > 0 || snapshot.olderHistoryNotLoaded) && (
+        {snapshot && (snapshot.skipped > 0 || snapshot.olderHistoryNotLoaded || Boolean(snapshot.unreadable)) && (
           <div className="flex flex-wrap items-center gap-2 px-0.5 text-[11px] text-muted">
             {snapshot.skipped > 0 && <span>{snapshot.skipped} lines skipped</span>}
+            {Boolean(snapshot.unreadable) && <span>{snapshot.unreadable} ledger files unreadable</span>}
             {snapshot.olderHistoryNotLoaded && (
               <span>(older history not loaded)</span>
             )}
@@ -222,14 +227,23 @@ export function BlocksApp() {
                 : "No commands match the current filter."}
             </div>
           ) : (
-            visibleBlocks.map((block) => (
+            visibleBlocks.slice(0, limit).map((block) => (
               <BlockCard
                 key={block.id}
                 block={block}
-                expanded={overrides[block.id] ?? defaultExpanded}
-                onToggle={() => toggleOne(block.id)}
+                expanded={overrides.get(block.id) ?? defaultExpanded}
+                onToggle={toggleOne}
               />
             ))
+          )}
+          {visibleBlocks.length > limit && (
+            <button
+              type="button"
+              onClick={() => setLimit((prev) => prev + PAGE)}
+              className="rounded-ui border border-hairline bg-surface hover:bg-surface-hover px-2 py-1.5 text-[11px] font-medium text-foreground transition-colors cursor-pointer"
+            >
+              Show more ({visibleBlocks.length - limit} older)
+            </button>
           )}
         </main>
       </div>

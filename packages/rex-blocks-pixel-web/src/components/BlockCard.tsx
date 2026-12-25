@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import {
   BotIcon,
   CheckIcon,
@@ -16,7 +16,7 @@ import type { BlockEntry } from "../types";
 interface BlockCardProps {
   block: BlockEntry;
   expanded: boolean;
-  onToggle: () => void;
+  onToggle: (id: string) => void;
 }
 
 function ExitPill({ exit, ended }: { exit: number | null; ended: boolean }) {
@@ -52,7 +52,14 @@ function ExitPill({ exit, ended }: { exit: number | null; ended: boolean }) {
   );
 }
 
-export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
+// Every snapshot carries new objects, so compare what the card shows.
+function sameCard(a: BlockCardProps, b: BlockCardProps): boolean {
+  if (a.expanded !== b.expanded || a.onToggle !== b.onToggle) return false;
+  const keys = Object.keys({ ...a.block, ...b.block }) as (keyof BlockEntry)[];
+  return keys.every((k) => a.block[k] === b.block[k]);
+}
+
+export const BlockCard = memo(function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [copiedOut, setCopiedOut] = useState(false);
 
@@ -86,13 +93,13 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
       <div
         role="button"
         tabIndex={0}
-        onClick={onToggle}
+        onClick={() => onToggle(block.id)}
         onKeyDown={(e) => {
           // Enter or Space on a Copy button inside belongs to that button.
           if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
-            onToggle();
+            onToggle(block.id);
           }
         }}
         aria-expanded={expanded}
@@ -211,4 +218,4 @@ export function BlockCard({ block, expanded, onToggle }: BlockCardProps) {
       )}
     </article>
   );
-}
+}, sameCard);

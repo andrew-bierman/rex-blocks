@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { startBlocksServer, type BlocksServer } from "../src/server";
@@ -102,4 +103,62 @@ describe("blocks server + SSE", () => {
 
     await reader.cancel();
   });
+
+  const makeLedger = (rows: object[]) => {
+    const cacheBase = path.join(os.homedir(), ".cache", "rex-pixel", "tmp");
+    fs.mkdirSync(cacheBase, { recursive: true });
+    tempDir = fs.mkdtempSync(path.join(cacheBase, "sse-test-"));
+    const file = path.join(tempDir, "ledger.jsonl");
+    fs.writeFileSync(file, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    return file;
+  };
+  const row = (id: string, snippet = "") => ({ v: 1, id, ts: 1000, cmd: id, block: "b", session: "s", snippet });
+
+  test("two panels sharing a cookie jar both stay signed in", async () => {
+    const options = { session: "s", origin: "b", ledgerPath: makeLedger([row("one")]) };
+    server = await startBlocksServer(options);
+    const other = await startBlocksServer(options);
+    try {
+      const jar = new Map<string, string>();
+      for (const panel of [server, other]) {
+        const page = await fetch(panel.url);
+        expect(page.status).toBe(200);
+        const [name, value] = page.headers.get("Set-Cookie")!.split(";")[0].split("=");
+        jar.set(name, value);
+      }
+      const Cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");
+      for (const panel of [server, other]) {
+        expect((await fetch(`${panel.origin}/`, { headers: { Cookie } })).status).toBe(200);
+        const api = await fetch(`${panel.origin}/api/blocks`, { headers: { Cookie, "X-Rex-Panel": "1" } });
+        expect(api.status).toBe(200);
+      }
+    } finally {
+      other.stop(true);
+    }
+  });
+
+  test("a stalled client is sent the newest snapshot, not every one it missed", async () => {
+    const bulk = Array.from({ length: 300 }, (_, i) => row(`bulk${i}`, "x".repeat(15_000)));
+    const ledgerPath = makeLedger(bulk);
+    server = await startBlocksServer({ session: "s", origin: "b", ledgerPath, pollMs: 20 });
+    const socket = net.connect(server.port, "127.0.0.1");
+    socket.pause();
+    socket.write(`GET /api/events?token=${server.token} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`);
+    await Bun.sleep(300);
+    const appended = 20;
+    for (let i = 0; i < appended; i += 1) {
+      fs.appendFileSync(ledgerPath, JSON.stringify(row(`late${i}`)) + "\n");
+      await Bun.sleep(80);
+    }
+    let received = "";
+    socket.on("data", (data) => {
+      received += data.toString("latin1");
+    });
+    socket.resume();
+    const deadline = Date.now() + 10_000;
+    while (!received.includes(`"late${appended - 1}"`) && Date.now() < deadline) await Bun.sleep(50);
+    socket.destroy();
+    expect(received).toContain(`"late${appended - 1}"`);
+    expect(received.split("data: {").length - 1).toBeLessThan(appended / 2);
+  }, 30_000);
 });

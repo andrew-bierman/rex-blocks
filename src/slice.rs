@@ -3,6 +3,8 @@
 //! `rex capture` has no per-command boundaries, so this is a
 //! heuristic: find the last line ending in the command, learn the prompt token
 //! from that line, and stop at the next line that contains the same token.
+//! The upper line of a two-line prompt is dropped from the end of the output when
+//! every prompt in the capture has that same line above it.
 //! It is wrong for repeated commands, multi-line commands, wrapped commands and
 //! prompts without a stable token. The UI labels the result "heuristic".
 
@@ -59,14 +61,30 @@ pub fn slice_after_command<'a>(capture: &'a str, cmd: &str) -> Option<Slice<'a>>
     {
         symbols.push(w);
     }
+    let is_prompt = |l: &str| l.split_whitespace().any(|w| symbols.contains(&w));
     let mut out: Vec<&str> = lines[at + 1..]
         .iter()
-        .take_while(|l| !l.split_whitespace().any(|w| symbols.contains(&w)))
+        .take_while(|l| !is_prompt(l))
         .copied()
         .collect();
-    while out.last().is_some_and(|l| l.trim().is_empty()) {
+    let trim = |out: &mut Vec<&str>| {
+        while out.last().is_some_and(|l| l.trim().is_empty()) {
+            out.pop();
+        }
+    };
+    // Only when it is above every prompt: after running `echo hi` twice, `hi` is above
+    // the second prompt too, and is output.
+    if let Some(&upper) = at.checked_sub(1).and_then(|i| lines.get(i))
+        && !upper.trim().is_empty()
+        && at + 1 + out.len() < lines.len()
+        && out.last() == Some(&upper)
+        && (0..lines.len())
+            .filter(|&i| is_prompt(lines[i]))
+            .all(|i| i > 0 && lines[i - 1] == upper)
+    {
         out.pop();
     }
+    trim(&mut out);
     Some(Slice {
         lines: out,
         repeated: hits.len() > 1,
@@ -107,6 +125,17 @@ mod tests {
         // ...and a bare output line equal to the command is not a prompt either.
         let cap = "$ echo ls\nls\n$ ";
         assert!(slice_after_command(cap, "ls").is_none());
+    }
+
+    #[test]
+    fn the_upper_line_of_a_two_line_prompt_is_not_output() {
+        let cap = "~/a main\n❯ echo hi\nhi\n\n~/a main\n❯ ";
+        assert_eq!(lines(cap, "echo hi"), ["hi"]);
+        let cap = "~/a main\n❯ false\n~/a main\n❯ ";
+        assert!(lines(cap, "false").is_empty());
+        // Repeated output above a one-line prompt looks the same, except at the first one.
+        let cap = "$ echo hi\nhi\n$ echo hi\nhi\n$ ";
+        assert_eq!(lines(cap, "echo hi"), ["hi"]);
     }
 
     #[test]

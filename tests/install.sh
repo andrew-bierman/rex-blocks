@@ -61,6 +61,43 @@ g tag -f v0.2.0 main >/dev/null
 inst env -u REF || fail "re-run failed after an upstream tag moved"
 [ "$(head_of)" = "$(g rev-parse main)" ] || fail "moved tag: not on the new commit"
 
+# A prerelease is not the latest release, and version order is numeric.
+g tag v0.9.0 v0.1.0; g tag v0.10.0 main; echo rc > "$UP/f"; g commit -qam rc; g tag v0.11.0-rc.1
+inst env -u REF
+[ "$(head_of)" = "$(g rev-parse v0.10.0)" ] || fail "unset REF: not on the newest stable tag"
+# A release withdrawn upstream is not installed from the copy left in the checkout.
+g tag -d v0.10.0 >/dev/null
+inst env -u REF
+[ "$(head_of)" = "$(g rev-parse v0.9.0)" ] || fail "withdrawn tag still installed"
+# A branch replaced by one nested under its name does not block the fetch.
+g branch topic; inst env REF=topic; g branch -D topic >/dev/null; g branch topic/next
+inst env REF=topic/next || fail "re-run failed after branch topic became topic/next"
+# An explicit REPO_URL is used on a re-run too.
+git clone -q "$UP" "$T/fork"
+git -C "$T/fork" -c user.name=t -c user.email=t@t commit -q --allow-empty -m fork
+HOME="$T/home" REX_CONFIG_DIR="$C2" REPO_URL="$T/fork" REF=main NO_BUILD=1 bash "$ROOT/install.sh" >/dev/null 2>&1
+[ "$(head_of)" = "$(git -C "$T/fork" rev-parse HEAD)" ] || fail "REPO_URL ignored on re-run"
+# A symlinked development checkout is left alone.
+mkdir -p "$T/cfg4/plugins"; ln -s "$T/fork" "$T/cfg4/plugins/rex-blocks"
+if HOME="$T/home" REX_CONFIG_DIR="$T/cfg4" NO_BUILD=1 bash "$ROOT/install.sh" >/dev/null 2>&1; then fail "symlinked checkout accepted"; fi
+[ "$(git -C "$T/fork" symbolic-ref --short HEAD)" = main ] || fail "symlinked checkout was detached"
+
+# Build step, with a sealed PATH: the real mise and cargo must not be reachable.
+SB="$T/sealed"; mkdir -p "$SB"
+for tool in bash git uname mkdir sed cat; do ln -s "$(command -v "$tool")" "$SB/$tool"; done
+C5="$T/cfg 5"
+build() { env -i HOME="$T/home" PATH="$SB" REX_CONFIG_DIR="$C5" REPO_URL="$UP" "$@" "$SB/bash" "$ROOT/install.sh" 2>&1; }
+outn="$(build REF=v0.1.0)" || fail "install without a build tool failed"
+grep -q 'neither mise nor cargo found' <<<"$outn" || fail "missing build tool not reported"
+printf '#!%s\nprintf "%%s|" "$PWD" "$@" > "$HOME/cargo-args"\nexit "${STUB_RC:-0}"\n' "$SB/bash" > "$SB/cargo"; chmod +x "$SB/cargo"
+build REF=v0.1.0 >/dev/null || fail "cargo-only install failed"
+[ "$(cat "$T/home/cargo-args")" = "$C5/plugins/rex-blocks|install|--path|.|--locked|--root|$T/home/.local|" ] ||
+  fail "cargo not used when mise is missing: $(cat "$T/home/cargo-args")"
+# An upgrade that cannot build must not leave new Lua beside the old binary.
+if outf="$(build REF=main STUB_RC=7)"; then fail "failed build exited 0"; fi
+grep -q 'restored the previous checkout' <<<"$outf" || fail "failed build not explained: $outf"
+[ "$(git -C "$C5/plugins/rex-blocks" rev-parse HEAD)" = "$(g rev-parse v0.1.0)" ] || fail "failed upgrade kept the new checkout"
+
 # Piped into bash (curl | bash style), including --help.
 C3="$T/cfg3"; mkdir -p "$C3"
 HOME="$T/home" REX_CONFIG_DIR="$C3" REPO_URL="$UP" REF=main NO_BUILD=1 bash < "$ROOT/install.sh" >/dev/null 2>&1 || fail "piped install failed"

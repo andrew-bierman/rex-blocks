@@ -26,4 +26,6 @@ export interface BlocksSnapshot {
   blocks: BlockEntry[];
   skipped: number;
   olderHistoryNotLoaded: boolean;
+  /** Ledger files that could not be read; absent from servers that predate the field. */
+  unreadable?: number;
 }

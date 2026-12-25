@@ -197,6 +197,17 @@ impl Entry {
     pub fn cmd_redacted(&self) -> bool {
         self.cmd.contains("[REDACTED]")
     }
+
+    /// `cmd` had bytes that are not UTF-8, which the reader replaced: `rm caf\xe9`
+    /// is not the command on record any more.
+    pub fn cmd_garbled(&self) -> bool {
+        self.cmd.contains('\u{FFFD}')
+    }
+
+    /// `cmd` is not exactly what ran, so it must not be offered for typing.
+    pub fn cmd_inexact(&self) -> bool {
+        self.cmd_truncated || self.cmd_redacted() || self.cmd_garbled()
+    }
 }
 
 #[cfg(test)]
@@ -323,6 +334,8 @@ impl Tailer {
         self.partial.clear();
         self.anchor.clear();
         self.skipping = false;
+        // The file is read again from the start; keeping these would count its bad lines twice.
+        self.stats = Stats::default();
     }
 
     /// Read everything appended since the last call. A missing file is not an
@@ -349,10 +362,13 @@ impl Tailer {
             self.reset();
         }
         if (fresh || self.offset == 0) && len > self.cap {
-            self.offset = len - self.cap;
+            // One byte early, so a cut exactly between two lines keeps the second.
+            self.offset = len - self.cap - 1;
             self.skipping = true;
             self.history_cut = true;
         }
+        // The initial budget is shared between files; a later re-read is not.
+        self.cap = self.cap.max(INITIAL_CAP);
         let mut out = Vec::new();
         f.seek(SeekFrom::Start(self.offset))?;
         loop {
@@ -508,21 +524,25 @@ impl Ledger {
     }
 
     /// Ledger files, oldest first (day files sort by name).
-    fn files(&self) -> Vec<PathBuf> {
+    fn files(&self) -> io::Result<Vec<PathBuf>> {
         if self.is_single_file() {
-            return vec![self.root.clone()];
+            return Ok(vec![self.root.clone()]);
         }
         let sub = self.root.join("commands");
         let dir = if sub.is_dir() { sub } else { self.root.clone() };
-        let mut files: Vec<PathBuf> = fs::read_dir(dir)
-            .into_iter()
-            .flatten()
+        let listing = match fs::read_dir(dir) {
+            Ok(listing) => listing,
+            // Not created yet. Anything else (permissions) must not look like an empty ledger.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let mut files: Vec<PathBuf> = listing
             .flatten()
             .map(|e| e.path())
             .filter(|p| p.extension().is_some_and(|e| e == "jsonl") && p.is_file())
             .collect();
         files.sort();
-        files
+        Ok(files)
     }
 
     pub fn stats(&self) -> Stats {
@@ -548,16 +568,22 @@ impl Ledger {
     /// more than one file. A file that cannot be read does not hold back the
     /// others: this fails only when no file could be read.
     pub fn poll(&mut self) -> io::Result<Vec<Entry>> {
-        let files = self.files();
+        let files = match self.files() {
+            Ok(files) => files,
+            Err(e) if self.tails.is_empty() => return Err(e),
+            // The files already being tailed may still be readable.
+            Err(_) => Vec::new(),
+        };
         if self.seen.is_empty() {
             let mut budget = self.init_cap;
             for p in files.iter().rev().take(self.max_files) {
+                // With no budget left a file is still tailed, from its end.
                 self.tails.push(Tailer::with_cap(p, budget));
-                let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                // A file that cannot be opened will not use any of the budget.
+                let size = File::open(p)
+                    .and_then(|f| f.metadata())
+                    .map_or(0, |m| m.len());
                 budget = budget.saturating_sub(size);
-                if budget == 0 {
-                    break;
-                }
             }
             self.tails.reverse();
             self.older_not_loaded = self.tails.len() < files.len();
@@ -743,6 +769,50 @@ mod tests {
         .unwrap();
         fs::rename(&q, &p).unwrap();
         assert_eq!(t.poll().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_cut_between_two_lines_keeps_the_second() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("l.jsonl");
+        let row = |i: u32| format!("{}\n", line(&format!("c{i}"), "b", f64::from(i)));
+        fs::write(&p, (0..10).map(row).collect::<String>()).unwrap();
+        let cap = row(0).len() as u64 * 4;
+        assert_eq!(Tailer::with_cap(&p, cap).poll().unwrap().len(), 4);
+        assert_eq!(Tailer::with_cap(&p, cap - 1).poll().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_reread_does_not_count_the_same_bad_line_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("l.jsonl");
+        let text = format!("garbage\n{}\n", line("a", "b", 1.0));
+        fs::write(&p, &text).unwrap();
+        let mut l = Ledger::new(&p);
+        l.poll().unwrap();
+        for _ in 0..2 {
+            let q = dir.path().join("new");
+            fs::write(&q, &text).unwrap();
+            fs::rename(&q, &p).unwrap();
+            assert_eq!(l.poll().unwrap().len(), 1);
+            assert_eq!(l.stats().total(), 1);
+        }
+    }
+
+    #[test]
+    fn an_older_file_past_the_budget_is_still_tailed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = (dir.path().join("1.jsonl"), dir.path().join("2.jsonl"));
+        fs::write(&old, format!("{}\n", line("old", "b", 1.0))).unwrap();
+        fs::write(&new, format!("{}\n", line("new", "b", 2.0)).repeat(20)).unwrap();
+        let mut l = Ledger::with_limits(dir.path(), 3, 200);
+        assert!(l.poll().unwrap().iter().all(|e| e.cmd == "new"));
+        assert!(l.older_not_loaded());
+        let mut f = File::options().append(true).open(&old).unwrap();
+        writeln!(f, "{}", line("late", "b", 3.0)).unwrap();
+        let got = l.poll().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].cmd, "late");
     }
 
     #[test]

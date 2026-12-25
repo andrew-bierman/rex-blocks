@@ -134,9 +134,70 @@ describe("ledger reader", () => {
       blocks: blocks(first),
       skipped: 0,
       olderHistoryNotLoaded: false,
+      unreadable: 0,
     });
     const running = snapshotSignature(snap({}));
     expect(snapshotSignature(snap({}))).toBe(running);
     expect(snapshotSignature(snap({ end: 12, exit: 0 }))).not.toBe(running);
+  });
+
+  const row = (id: string, ts: number) =>
+    JSON.stringify({ v: 1, id, ts, exit: 0, cmd: id, block: "b", session: "s" }) + "\n";
+  const withLedger = (run: (commands: string, ids: () => string[]) => void) => {
+    const base = path.join(os.homedir(), ".cache", "rex-pixel", "tmp");
+    fs.mkdirSync(base, { recursive: true });
+    const dir = fs.mkdtempSync(path.join(base, "ledger-dir-"));
+    const commands = path.join(dir, "commands");
+    fs.mkdirSync(commands);
+    try {
+      run(commands, () => readLedgerSnapshot(dir, "s", "b").blocks.map((b) => b.id));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  test("orders rows from overlapping day files by time", () => {
+    withLedger((commands, ids) => {
+      fs.writeFileSync(path.join(commands, "2026-12-24.jsonl"), row("first", 1000) + row("late", 1005));
+      fs.writeFileSync(path.join(commands, "2026-12-25.jsonl"), row("second", 1001) + row("third", 1002));
+      expect(ids()).toEqual(["first", "second", "third", "late"]);
+    });
+  });
+
+  test("a cut between two lines keeps the second", () => {
+    withLedger((commands, ids) => {
+      const size = 64 * 1024;
+      const line = (i: number) => {
+        const obj = { v: 1, id: `r${i}`, ts: 1000 + i, cmd: "x", block: "b", session: "s", pad: "" };
+        obj.pad = "p".repeat(size - 1 - JSON.stringify(obj).length);
+        return JSON.stringify(obj) + "\n";
+      };
+      fs.writeFileSync(path.join(commands, "1.jsonl"), Array.from({ length: 130 }, (_, i) => line(i)).join(""));
+      expect(ids().length).toBe(128);
+    });
+  });
+
+  test.skipIf(process.getuid?.() === 0)("an unreadable day file is counted and hides no other", () => {
+    withLedger((commands, ids) => {
+      const locked = path.join(commands, "2026-12-25.jsonl");
+      fs.writeFileSync(path.join(commands, "2026-12-24.jsonl"), row("readable", 1000));
+      fs.writeFileSync(locked, row("locked", 1001));
+      fs.chmodSync(locked, 0);
+      const before = ledgerFingerprint(path.dirname(commands));
+      expect(ids()).toEqual(["readable"]);
+      expect(readLedgerSnapshot(path.dirname(commands), "s", "b").unreadable).toBe(1);
+      fs.chmodSync(locked, 0o600);
+      expect(ledgerFingerprint(path.dirname(commands))).not.toBe(before);
+      expect(ids()).toEqual(["readable", "locked"]);
+    });
+  });
+
+  test("strips the escape sequences real programs print", () => {
+    const text = (s: string) => stripAnsiAndControl(s).text;
+    expect(text("\x1b[1mbold\x1b(B\x1b[m done")).toBe("bold done");
+    expect(text("\x1b[4:3mcurly\x1b[0m")).toBe("curly");
+    expect(text("\x1bP1$r0m\x1b\\after")).toBe("after");
+    expect(text("\x1b7saved\x1b8 \x1b[>4;1mkeys\x1b=x")).toBe("saved keysx");
+    expect(text("\x1b]8;;http://x\x1b\\link\x1b]8;;\x07!")).toBe("link!");
   });
 });

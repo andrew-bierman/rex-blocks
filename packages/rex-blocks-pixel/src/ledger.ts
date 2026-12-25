@@ -28,6 +28,8 @@ export interface LedgerSnapshot {
   blocks: BlockEntry[];
   skipped: number;
   olderHistoryNotLoaded: boolean;
+  /** Ledger files that exist but could not be read. */
+  unreadable: number;
 }
 
 const MAX_LINE_BYTES = 256 * 1024;
@@ -46,11 +48,12 @@ export function defaultLedgerDir(): string {
 }
 
 export function stripAnsiAndControl(input: string): { text: string; truncated: boolean } {
-  // Strip ANSI CSI, OSC, and 2-byte ESC sequences
+  // Strip string sequences (OSC, DCS, SOS, PM, APC), then CSI, then the remaining
+  // ESC sequences, such as the `ESC ( B` that `tput sgr0` prints
   const noAnsi = input
-    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
-    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
-    .replace(/\x1b[@-Z\\-_]/g, "");
+    .replace(/\x1b[\]PX^_][\s\S]*?(?:\x07|\x1b\\|$)/g, "")
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\x1b[ -/]*[0-~]/g, "");
 
   let clean = "";
   for (let i = 0; i < noAnsi.length; i += 1) {
@@ -283,7 +286,8 @@ export function ledgerFingerprint(ledgerPath: string): string {
   const { files, olderHistoryNotLoaded } = resolveLedgerFiles(ledgerPath);
   const stats = files.map((file) => {
     const s = fs.statSync(file, { throwIfNoEntry: false });
-    return s ? `${file}:${s.ino}:${s.size}:${s.mtimeMs}` : `${file}:gone`;
+    // ctime as well: a file that becomes readable again changes nothing else.
+    return s ? `${file}:${s.ino}:${s.size}:${s.mtimeMs}:${s.ctimeMs}` : `${file}:gone`;
   });
   return [olderHistoryNotLoaded, ...stats].join("|");
 }
@@ -296,9 +300,10 @@ function readTailText(filePath: string, maxBytes: number): { text: string; trunc
 
   const fd = fs.openSync(filePath, "r");
   try {
-    const startOffset = stat.size - maxBytes;
-    const buf = Buffer.allocUnsafe(maxBytes);
-    const bytesRead = fs.readSync(fd, buf, 0, maxBytes, startOffset);
+    // One byte early, so a cut exactly between two lines keeps the second.
+    const startOffset = stat.size - maxBytes - 1;
+    const buf = Buffer.allocUnsafe(maxBytes + 1);
+    const bytesRead = fs.readSync(fd, buf, 0, maxBytes + 1, startOffset);
     const slice = buf.subarray(0, bytesRead);
     const firstNewline = slice.indexOf(0x0a);
     const text =
@@ -322,19 +327,24 @@ export function readLedgerSnapshot(
   // Select newest files within MAX_TOTAL_BYTES budget
   let remainingBytes = MAX_TOTAL_BYTES;
   const chunks: { file: string; text: string }[] = [];
+  let unreadable = 0;
 
   for (let i = resolution.files.length - 1; i >= 0; i -= 1) {
     const file = resolution.files[i];
-    if (!fs.existsSync(file)) continue;
-    const size = fs.statSync(file).size;
-    if (remainingBytes <= 0) {
-      if (size > 0) olderHistoryNotLoaded = true;
-      continue;
+    try {
+      const size = fs.statSync(file).size;
+      if (remainingBytes <= 0) {
+        if (size > 0) olderHistoryNotLoaded = true;
+        continue;
+      }
+      const { text, truncated } = readTailText(file, remainingBytes);
+      if (truncated) olderHistoryNotLoaded = true;
+      remainingBytes -= Math.min(size, remainingBytes);
+      chunks.unshift({ file, text });
+    } catch (err) {
+      // One bad file must not hide the others; a deleted one is simply gone.
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") unreadable += 1;
     }
-    const { text, truncated } = readTailText(file, remainingBytes);
-    if (truncated) olderHistoryNotLoaded = true;
-    remainingBytes -= Math.min(size, remainingBytes);
-    chunks.unshift({ file, text });
   }
 
   let skipped = 0;
@@ -366,6 +376,8 @@ export function readLedgerSnapshot(
   }
 
   let blocks = Array.from(byId.values());
+  // The hook names a file by each shell's local date, so files can overlap in time.
+  if (chunks.length > 1) blocks.sort((a, b) => a.ts - b.ts);
   if (blocks.length > MAX_ENTRIES) {
     olderHistoryNotLoaded = true;
     blocks = blocks.slice(blocks.length - MAX_ENTRIES);
@@ -377,6 +389,7 @@ export function readLedgerSnapshot(
     blocks,
     skipped,
     olderHistoryNotLoaded,
+    unreadable,
   };
 }
 

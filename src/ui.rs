@@ -11,6 +11,8 @@ use ratatui::{
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
 
+use unicode_segmentation::UnicodeSegmentation;
+
 use crate::app::{App, Mode, Source};
 use crate::ledger::{Actor, Entry};
 
@@ -141,9 +143,21 @@ fn list(f: &mut Frame, app: &mut App, area: Rect, view: &View) {
             )
         })
         .collect();
-    let mut state = ListState::default().with_selected(Some(app.selected));
+    // Keep the view where it was, but never scrolled past the point where the last rows
+    // fill the pane (after a filter, a resize or dropped entries).
+    let mut free = area.height as usize;
+    let fits = items.iter().rev().take_while(|i| {
+        let fits = i.height() <= free;
+        free = free.saturating_sub(i.height());
+        fits
+    });
+    let last_offset = items.len() - fits.count().max(1);
+    let mut state = ListState::default()
+        .with_offset(app.list_offset.min(last_offset))
+        .with_selected(Some(app.selected));
     let list = List::new(items).highlight_style(Style::new().bg(Color::Indexed(238)));
     f.render_stateful_widget(list, area, &mut state);
+    app.list_offset = state.offset();
 }
 
 fn item(e: &Entry, starred: bool, now: f64, width: u16, show_preview: bool) -> ListItem<'static> {
@@ -166,7 +180,7 @@ fn item(e: &Entry, starred: bool, now: f64, width: u16, show_preview: bool) -> L
     let cmd_text = if cmd_budget == 0 {
         String::new()
     } else {
-        truncate_str(&e.cmd, cmd_budget)
+        truncate_str(&one_line(&e.cmd), cmd_budget)
     };
     let mut l1 = vec![
         Span::styled(if starred { "★ " } else { "  " }, Style::new().yellow()),
@@ -185,7 +199,7 @@ fn item(e: &Entry, starred: bool, now: f64, width: u16, show_preview: bool) -> L
     tail_parts.push(fmt_age(now - e.ts));
     let tail = tail_parts.join(" · ");
 
-    let cwd_raw = e.cwd.as_deref().unwrap_or("?");
+    let cwd_raw = &one_line(e.cwd.as_deref().unwrap_or("?"));
     let indent_w = if w < 24 { 2 } else { 4 };
     let indent = " ".repeat(indent_w);
     let meta_line = if w < 20 {
@@ -243,7 +257,22 @@ fn detail(f: &mut Frame, app: &mut App, area: Rect) {
         Source::Snippet => "ledger snippet",
         Source::Live => "live capture (heuristic: sliced from pane scrollback)",
     };
-    let title = truncate_str(&format!(" {} · {label} ", e.cmd), area.width as usize);
+    // Shorten the command, not the label: it says how far to trust the output.
+    let width = area.width as usize;
+    let short_label = match source {
+        Source::Live => "heuristic",
+        Source::Snippet if e.snippet_truncated => "truncated",
+        Source::Snippet => "snippet",
+    };
+    let cmd = one_line(&e.cmd);
+    let title = [label, short_label]
+        .iter()
+        .find_map(|label| {
+            let post = format!(" · {label} ");
+            let room = width.checked_sub(1 + Span::raw(post.as_str()).width())?;
+            (room >= 8).then(|| format!(" {}{post}", truncate_str(&cmd, room)))
+        })
+        .unwrap_or_else(|| truncate_str(&format!(" {cmd} · {short_label} "), width));
     let block = Block::new().borders(Borders::TOP).title(title);
     let inner = block.inner(area);
     let inner_h = inner.height as usize;
@@ -264,14 +293,15 @@ fn detail(f: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// Split one line into rows at most `width` terminal columns wide (hard wrap,
-/// as a terminal does). An empty line is one empty row.
+/// as a terminal does). An empty line is one empty row. Measured per grapheme, as
+/// ratatui draws: `⚠️` is two characters of width 1 and 0 but takes two columns, and a
+/// row that comes out too wide would lose its end without a trace.
 fn wrap_rows(line: &str, width: usize) -> Vec<&str> {
     let width = width.max(1);
     let mut rows = Vec::new();
     let (mut start, mut cols) = (0, 0);
-    let mut buf = [0u8; 4];
-    for (i, c) in line.char_indices() {
-        let w = Span::raw(&*c.encode_utf8(&mut buf)).width();
+    for (i, g) in line.grapheme_indices(true) {
+        let w = Span::raw(g).width();
         if cols + w > width && i > start {
             rows.push(&line[start..i]);
             (start, cols) = (i, 0);
@@ -387,11 +417,18 @@ fn confirm_rows(app: &App, width: usize, height: usize) -> Vec<String> {
         .map(str::to_owned)
         .collect();
     if asked.len() > left {
-        let short = fit("Re-run `", "`?", width.saturating_mul(left));
-        asked = wrap_rows(&short, width)
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
+        // A wide character that does not fit at the end of a row leaves a column empty,
+        // so what fits by total width can still need one row too many.
+        for cols in (1..=width.saturating_mul(left)).rev() {
+            let short = fit("Re-run `", "`?", cols);
+            asked = wrap_rows(&short, width)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            if asked.len() <= left {
+                break;
+            }
+        }
         asked.truncate(left);
     }
     rows.append(&mut asked);
@@ -436,20 +473,35 @@ fn cut_middle(s: &str, max: usize) -> String {
     "…".into()
 }
 
-fn truncate_str(s: &str, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
+/// `s` with control characters as visible symbols: drawn raw they vanish, and
+/// `echo a⏎rm b` would read as `echo arm b`.
+fn one_line(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '\n' => '⏎',
+            '\0'..='\x1f' => char::from_u32(0x2400 + c as u32).unwrap_or('�'),
+            c if c.is_control() => '�',
+            c => c,
+        })
+        .collect()
+}
+
+/// `s` in at most `max` terminal columns, ending in `…` when it was cut.
+fn truncate_str(s: &str, max: usize) -> String {
+    let mut cols = 0;
+    // Byte length of the longest prefix that leaves a column for the `…`.
+    let mut keep = 0;
+    for (i, g) in s.grapheme_indices(true) {
+        cols += Span::raw(g).width();
+        if cols > max {
+            let mark = if max == 0 { "" } else { "…" };
+            return format!("{}{mark}", &s[..keep]);
+        }
+        if cols < max {
+            keep = i + g.len();
+        }
     }
-    let count = s.chars().count();
-    if count <= max_chars {
-        return s.to_string();
-    }
-    if max_chars == 1 {
-        return "…".to_string();
-    }
-    let mut out: String = s.chars().take(max_chars - 1).collect();
-    out.push('…');
-    out
+    s.to_string()
 }
 
 fn short(id: &str) -> String {
@@ -756,6 +808,96 @@ mod tests {
         // Narrower than one character: still makes progress.
         assert_eq!(wrap_rows("界a", 1), ["界", "a"]);
         assert_eq!(wrap_rows("ab", 0), ["a", "b"]);
+    }
+
+    #[test]
+    fn rerun_prompt_shows_all_of_a_command_with_emoji_or_marks_the_cut() {
+        let mut app = sample_app();
+        for wide in ["⚠️", "👩‍👩‍👧", "界", "e\u{301}"] {
+            app.entries[0].cmd = format!("echo {} ok; rm -rf ~; echo done", wide.repeat(12));
+            press(&mut app, 'r');
+            for w in 20..60 {
+                for h in [6, 8, 14] {
+                    let out = render_text(&mut app, w, h);
+                    let joined: String = out.split_whitespace().collect();
+                    assert!(
+                        joined.contains("rm-rf~;echodone`") || out.contains('…'),
+                        "{wide} {w}x{h}:\n{out}"
+                    );
+                    assert!(joined.contains("done`"), "{wide} {w}x{h}: end lost\n{out}");
+                }
+            }
+            press(&mut app, 'n');
+        }
+    }
+
+    #[test]
+    fn list_view_stays_put_until_the_selection_reaches_its_edge() {
+        let mut app = App::new(Default::default());
+        let row = |i: usize| format!(r#"{{"ts":{i},"cmd":"cmd{i:03}","rex_block":"b"}}"#);
+        app.push(
+            (0..100)
+                .map(|i| crate::ledger::parse_line(&row(i)).unwrap())
+                .collect(),
+        );
+        let shown = |app: &mut App| -> Vec<String> {
+            render_text(app, 80, 20)
+                .split_whitespace()
+                .filter(|w| w.starts_with("cmd"))
+                .map(str::to_owned)
+                .collect()
+        };
+        let bottom = shown(&mut app);
+        assert_eq!(bottom.last().unwrap(), "cmd099");
+        press(&mut app, 'k');
+        press(&mut app, 'k');
+        assert_eq!(
+            shown(&mut app),
+            bottom,
+            "moving inside the view scrolled it"
+        );
+        for _ in 0..30 {
+            press(&mut app, 'k');
+            shown(&mut app);
+        }
+        assert_eq!(shown(&mut app)[0], "cmd067", "selection is at the top edge");
+        // Fewer rows than the old offset: the pane is still filled.
+        app.query = "cmd00".into();
+        app.set_bookmarks(Default::default()); // recomputes the visible rows
+        assert_eq!(shown(&mut app).len(), bottom.len());
+    }
+
+    #[test]
+    fn labels_survive_long_and_wide_commands() {
+        let mut app = sample_app();
+        app.entries[0].cmd = "界".repeat(200);
+        app.entries[0].cwd = Some("/界".repeat(100));
+        app.entries[0].actor = Actor::Agent;
+        app.entries[0].snippet_truncated = true;
+        let out = render_text(&mut app, 60, 14);
+        assert!(out.contains("[agent]") && out.contains("ago"), "{out}");
+        app.mode = Mode::Detail;
+        assert!(render_text(&mut app, 80, 14).contains("ledger snippet (truncated)"));
+        assert!(render_text(&mut app, 24, 10).contains("truncated"));
+    }
+
+    #[test]
+    fn a_multi_line_command_is_not_shown_joined() {
+        let mut app = sample_app();
+        app.entries[0].cmd = "echo a\nrm b\u{1b}".into();
+        assert!(render_text(&mut app, 80, 14).contains("echo a⏎rm b␛"));
+        app.mode = Mode::Detail;
+        assert!(render_text(&mut app, 80, 14).contains("echo a⏎rm b␛"));
+    }
+
+    #[test]
+    fn truncate_str_counts_columns() {
+        assert_eq!(truncate_str("abc", 3), "abc");
+        assert_eq!(truncate_str("abcd", 3), "ab…");
+        assert_eq!(truncate_str("界界", 4), "界界");
+        assert_eq!(truncate_str("界界界", 4), "界…");
+        assert_eq!(truncate_str("ab", 1), "…");
+        assert_eq!(truncate_str("ab", 0), "");
     }
 
     #[test]

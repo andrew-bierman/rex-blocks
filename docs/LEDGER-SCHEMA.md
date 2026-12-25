@@ -38,7 +38,7 @@ rex-blocks takes a path, `--ledger` / `ledger =` in `setup{}`:
 - a **single file** (path ends in `.jsonl` or is a file): tailed as is.
 
 In directory mode the reader loads at most the last 3 day files (and at most 8 MiB in
-total) and keeps tailing them, adding a newer file as soon as one appears. The hook names a
+total, newest first) and keeps tailing them, adding a newer file as soon as one appears. The hook names a
 file by each shell's local date, so rows can still arrive in a file that is not the newest.
 Day rollover loses nothing (tested). A file that cannot be read does not hide the others; the
 header counts it. When older files or the
@@ -88,6 +88,8 @@ optional `snippet`. Kept for older data and as a convenient fixture format.
 - Only bytes up to the last `\n` are parsed; a partial trailing line is buffered until
   completed. Lines over 256 KiB are dropped without being buffered (the buffer never
   grows past that) and counted.
+- Bytes that are not UTF-8 are shown as `\uFFFD`. A command with any is listed but, like a
+  truncated one, never re-run or offered by `--list --json`.
 - Every dropped line is counted: **bad** (not JSON, missing or mistyped required
   field), **unsupported** (unknown `v`/`kind`), **oversize**. The header shows
   `N lines skipped`, and the empty-list message says so, so schema drift does not look

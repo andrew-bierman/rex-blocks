@@ -55,7 +55,10 @@ jobs:
 
       - name: Upload rex-blocks-pixel-darwin-arm64 binary
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
-        run: cp packages/rex-blocks-pixel/dist/rex-blocks-pixel rex-blocks-pixel-darwin-arm64
+        # `open` loads pixel-app.js from beside the binary.
+        run: |
+          mkdir rex-blocks-pixel-darwin-arm64
+          cp packages/rex-blocks-pixel/dist/rex-blocks-pixel packages/rex-blocks-pixel/dist/pixel-app.js rex-blocks-pixel-darwin-arm64/
 
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')

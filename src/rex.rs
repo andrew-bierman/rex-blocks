@@ -87,7 +87,8 @@ pub enum PaneState {
 
 impl Rex {
     pub fn new(bin: String, session: String) -> Self {
-        let bin = resolve_rex_bin(&bin);
+        // An exported but empty $REX_BLOCKS_REX means "not set".
+        let bin = resolve_rex_bin(if bin.is_empty() { "rex" } else { &bin });
         Rex { bin, session }
     }
 
@@ -99,11 +100,16 @@ impl Rex {
     /// so a `rex` that never returns (stalled server or socket) would otherwise
     /// freeze the UI with no way to quit: Ctrl+C is only a key event in raw mode.
     fn run_within(&self, args: &[&str], timeout: Duration) -> Result<String> {
-        let mut child = Command::new(&self.bin)
+        let mut command = Command::new(&self.bin);
+        command
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        // Its own process group, so the deadline also stops what a wrapper started.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command
             .spawn()
             .with_context(|| format!("run {} (is rex on PATH?)", self.bin))?;
         // Drain both pipes on threads: a capture can be far larger than a pipe
@@ -128,6 +134,12 @@ impl Rex {
                 break status;
             }
             if Instant::now() >= deadline {
+                // Before `wait`: until the child is reaped its group ID cannot be reused.
+                #[cfg(unix)]
+                let _ = rustix::process::kill_process_group(
+                    rustix::process::Pid::from_child(&child),
+                    rustix::process::Signal::KILL,
+                );
                 let _ = child.kill();
                 let _ = child.wait();
                 bail!("rex {name}: no answer after {}s", timeout.as_secs_f32());
@@ -143,7 +155,11 @@ impl Rex {
         let out = finish(out)?;
         let err = finish(err)?;
         if !status.success() {
-            bail!("rex {name}: {}", String::from_utf8_lossy(&err).trim());
+            let err = String::from_utf8_lossy(&err);
+            match err.trim() {
+                "" => bail!("rex {name}: {status}"),
+                why => bail!("rex {name}: {why}"),
+            }
         }
         Ok(String::from_utf8_lossy(&out).into_owned())
     }
@@ -166,6 +182,14 @@ impl Rex {
     /// `rex focus -s SESSION BLOCK` (positional; `-b` is not accepted).
     pub fn focus(&self, block: &str) -> Result<()> {
         self.run(&["focus", "-s", &self.session, block]).map(|_| ())
+    }
+
+    /// `focus` on the way out: a stalled server must not hold up quitting.
+    pub fn focus_on_quit(&self, block: &str) {
+        let _ = self.run_within(
+            &["focus", "-s", &self.session, block],
+            Duration::from_secs(1),
+        );
     }
 
     /// Block method `process` (docs: terminal methods table, Lua reference):
@@ -249,9 +273,19 @@ impl Rex {
                  (vi mode, a continuation prompt, or a non-readline shell)"
             );
         }
-        self.write(block, cmd)?;
-        std::thread::sleep(SETTLE);
-        let typed = self.prompt_line(block)?;
+        // From here on the command may be on the line, so every failure clears it:
+        // the user's next Enter must not run something that was never verified.
+        let typed = self.write(block, cmd).and_then(|()| {
+            std::thread::sleep(SETTLE);
+            self.prompt_line(block)
+        });
+        let typed = match typed {
+            Ok(typed) => typed,
+            Err(e) => {
+                let _ = self.write(block, CLEAR);
+                return Err(e.context("not typing: could not read the prompt line back"));
+            }
+        };
         if !typed_matches(&blank, &typed, cmd) {
             let _ = self.write(block, CLEAR);
             bail!(
@@ -305,10 +339,26 @@ pub fn typed_matches(blank: &str, typed: &str, cmd: &str) -> bool {
             .is_some_and(|prefix| prefix.trim_end() == blank.trim_end())
 }
 
+/// Whether a process name is a shell. `exec python3` leaves a pane whose root process
+/// is also the foreground one, and `>>>` looks like a prompt; typing there runs Python.
+fn is_shell(name: &str) -> bool {
+    // `-bash` is a login shell; `zsh-5.9` and `ksh93` carry a version.
+    let base = name.trim_start_matches('-').split('-').next().unwrap_or("");
+    let base = base.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    [
+        "sh", "bash", "rbash", "zsh", "fish", "dash", "ash", "busybox", "ksh", "mksh", "oksh",
+        "loksh", "pdksh", "yash", "csh", "tcsh", "nu", "elvish", "xonsh", "osh", "ysh", "brush",
+        "pwsh",
+    ]
+    .contains(&base)
+}
+
 pub fn pane_state_from(v: &Value) -> PaneState {
     let pid = |k: &str| v.get(k).and_then(|p| p.get("pid")).and_then(Value::as_i64);
     match (pid("child"), pid("foreground")) {
-        (Some(c), Some(f)) if c == f => PaneState::Idle,
+        (Some(c), Some(f)) if c == f && v["foreground"]["name"].as_str().is_none_or(is_shell) => {
+            PaneState::Idle
+        }
         (Some(_), Some(_)) => {
             let name = v["foreground"]["name"].as_str().unwrap_or("a program");
             PaneState::Busy(format!("{name} is running in the pane"))
@@ -334,6 +384,21 @@ mod tests {
             pane_state_from(&v),
             PaneState::Busy("less is running in the pane".into())
         );
+    }
+
+    #[test]
+    fn a_root_process_that_is_not_a_shell_is_busy() {
+        let root = |name: &str| {
+            pane_state_from(
+                &json!({"child":{"pid":10,"name":name},"foreground":{"pid":10,"name":name}}),
+            )
+        };
+        for shell in ["-bash", "zsh-5.9", "ksh93", "fish", "sh"] {
+            assert_eq!(root(shell), PaneState::Idle, "{shell}");
+        }
+        for other in ["python3.14", "node", "psql", "ssh", ""] {
+            assert!(matches!(root(other), PaneState::Busy(_)), "{other}");
+        }
     }
 
     #[test]

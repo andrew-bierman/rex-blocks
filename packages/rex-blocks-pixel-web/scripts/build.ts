@@ -12,6 +12,8 @@ const result = await Bun.build({
   outdir: OUTDIR,
   target: "browser",
   minify: true,
+  // Without this the bundle carries development React: twice the size, and slower.
+  define: { "process.env.NODE_ENV": '"production"' },
   splitting: false,
   publicPath: "/",
   plugins: [tailwind],
