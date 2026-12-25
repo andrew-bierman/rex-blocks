@@ -124,10 +124,7 @@ fn list(f: &mut Frame, app: &mut App, area: Rect, view: &View) {
     let vis = app.visible();
     if vis.is_empty() {
         let msg = empty_message(app, view.ledger_path, view.ledger_exists);
-        f.render_widget(
-            Paragraph::new(msg).wrap(Wrap { trim: true }),
-            area,
-        );
+        f.render_widget(Paragraph::new(msg).wrap(Wrap { trim: true }), area);
         return;
     }
     let show_preview = area.height >= 10 && area.width >= 44;
@@ -547,9 +544,18 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert!(out.contains("blocks"), "missing header:\n{out}");
-        assert!(out.contains("No ledger found at /home/u/.local/share/rex-ledger"), "missing empty message:\n{out}");
-        assert!(out.contains("rex-ledger shell hook"), "missing hook hint:\n{out}");
-        assert!(out.contains("Press q to close"), "missing close hint:\n{out}");
+        assert!(
+            out.contains("No ledger found at /home/u/.local/share/rex-ledger"),
+            "missing empty message:\n{out}"
+        );
+        assert!(
+            out.contains("rex-ledger shell hook"),
+            "missing hook hint:\n{out}"
+        );
+        assert!(
+            out.contains("Press q to close"),
+            "missing close hint:\n{out}"
+        );
         assert!(out.contains("j/k move"), "missing footer:\n{out}");
     }
 
@@ -558,8 +564,14 @@ mod tests {
         let mut app = App::new(Default::default());
         let out = render_text(&mut app, 80, 20);
         assert!(out.contains("blocks"), "missing header:\n{out}");
-        assert!(out.contains("No commands recorded for this pane yet"), "missing empty message:\n{out}");
-        assert!(out.contains("press q to close"), "missing close hint:\n{out}");
+        assert!(
+            out.contains("No commands recorded for this pane yet"),
+            "missing empty message:\n{out}"
+        );
+        assert!(
+            out.contains("press q to close"),
+            "missing close hint:\n{out}"
+        );
         assert!(out.contains("j/k move"), "missing footer:\n{out}");
     }
 
