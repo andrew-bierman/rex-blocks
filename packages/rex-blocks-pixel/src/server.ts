@@ -74,7 +74,7 @@ function jsonResponse(
 // keep showing it as running.
 export function snapshotSignature(snap: LedgerSnapshot): string {
   const digest = crypto.createHash("sha1").update(JSON.stringify(snap.blocks)).digest("hex");
-  return `${snap.blocks.length}|${snap.skipped}|${snap.olderHistoryNotLoaded}|${digest}`;
+  return `${snap.blocks.length}|${snap.skipped}|${snap.olderHistoryNotLoaded}|${snap.unreadable}|${digest}`;
 }
 
 export async function startBlocksServer(options: BlocksServerOptions): Promise<BlocksServer> {
@@ -91,7 +91,9 @@ export async function startBlocksServer(options: BlocksServerOptions): Promise<B
     options.origin,
   );
   let currentSig = snapshotSignature(currentSnapshot);
-  const listeners = new Set<(snap: LedgerSnapshot, sig: string) => void>();
+  const listeners = new Set<() => void>();
+  // Cookies ignore the port, so each server names its own or panels log each other out.
+  let cookieName = "rex_panel";
 
   const refresh = () => {
     try {
@@ -109,7 +111,7 @@ export async function startBlocksServer(options: BlocksServerOptions): Promise<B
         currentSnapshot = next;
         currentSig = nextSig;
         for (const fn of listeners) {
-          fn(currentSnapshot, currentSig);
+          fn();
         }
       }
     } catch {
@@ -127,7 +129,7 @@ export async function startBlocksServer(options: BlocksServerOptions): Promise<B
     const headerToken = req.headers.get("x-rex-token");
     const panelHeader = req.headers.get("x-rex-panel");
     const cookies = parseCookies(req.headers.get("cookie"));
-    const cookieToken = cookies.rex_panel ?? null;
+    const cookieToken = cookies[cookieName] ?? null;
     const queryToken = allowQueryToken ? url.searchParams.get("token") : null;
 
     if (allowQueryToken && queryToken !== null) {
@@ -178,46 +180,51 @@ export async function startBlocksServer(options: BlocksServerOptions): Promise<B
 
         let closed = false;
         let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
-        let onUpdate: ((snap: LedgerSnapshot, sig: string) => void) | null = null;
+        let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
+        let lastSig = "";
+        const encoder = new TextEncoder();
 
         const cleanup = () => {
           if (closed) return;
           closed = true;
           if (keepaliveTimer) clearInterval(keepaliveTimer);
-          if (onUpdate) listeners.delete(onUpdate);
+          listeners.delete(flush);
+        };
+
+        // A client that has not taken the last chunk gets nothing more until it does
+        // (`pull`), and then only the newest snapshot. Queueing each one would grow
+        // without limit behind a stalled client.
+        const flush = () => {
+          if (closed || !controller || currentSig === lastSig) return;
+          if ((controller.desiredSize ?? 0) <= 0) return;
+          lastSig = currentSig;
+          try {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(currentSnapshot)}\n\n`));
+          } catch {
+            cleanup();
+          }
         };
 
         req.signal.addEventListener("abort", cleanup);
 
-        const encoder = new TextEncoder();
         const stream = new ReadableStream<Uint8Array>({
-          start(controller) {
-            let lastSig = "";
-
-            const send = (snap: LedgerSnapshot, sig: string) => {
-              if (closed || sig === lastSig) return;
-              lastSig = sig;
-              try {
-                controller.enqueue(encoder.encode(`data: ${JSON.stringify(snap)}\n\n`));
-              } catch {
-                cleanup();
-              }
-            };
-
-            onUpdate = (snap, sig) => send(snap, sig);
-            listeners.add(onUpdate);
-
+          start(c) {
+            controller = c;
             refresh();
-            send(currentSnapshot, currentSig);
+            listeners.add(flush);
+            flush();
 
             keepaliveTimer = setInterval(() => {
-              if (closed) return;
+              if (closed || (c.desiredSize ?? 0) <= 0) return;
               try {
-                controller.enqueue(encoder.encode(": keepalive\n\n"));
+                c.enqueue(encoder.encode(": keepalive\n\n"));
               } catch {
                 cleanup();
               }
             }, keepaliveMs);
+          },
+          pull() {
+            flush();
           },
           cancel() {
             cleanup();
@@ -245,7 +252,7 @@ export async function startBlocksServer(options: BlocksServerOptions): Promise<B
         const queryToken = url.searchParams.get("token");
         const headerToken = req.headers.get("x-rex-token");
         const cookies = parseCookies(req.headers.get("cookie"));
-        const cookieToken = cookies.rex_panel ?? null;
+        const cookieToken = cookies[cookieName] ?? null;
         const provided = queryToken ?? headerToken ?? cookieToken;
         if (!provided || !timingSafeEqualStr(provided, token)) {
           return new Response("Unauthorized", { status: 401, headers: securityHeaders() });
@@ -256,7 +263,7 @@ export async function startBlocksServer(options: BlocksServerOptions): Promise<B
         }
         const headers = securityHeaders({
           "Content-Type": asset.mime,
-          "Set-Cookie": `rex_panel=${token}; Path=/; HttpOnly; SameSite=Strict`,
+          "Set-Cookie": `${cookieName}=${token}; Path=/; HttpOnly; SameSite=Strict`,
         });
         return new Response(req.method === "HEAD" ? null : (asset.body as BodyInit), {
           status: 200,
@@ -276,6 +283,7 @@ export async function startBlocksServer(options: BlocksServerOptions): Promise<B
   });
 
   const port = server.port ?? 0;
+  cookieName = `rex_panel_${port}`;
   const originUrl = `http://127.0.0.1:${port}`;
   const url = `${originUrl}/?token=${token}`;
 

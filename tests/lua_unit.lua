@@ -39,6 +39,23 @@ if _G.rex ~= nil then
   -- The rex-ledger hook's real shape (daily files in a directory) reaches the picker too.
   local hook = M.pick_items(list(root .. "/fixtures/hook-ledger", O), 100)
   eq(#hook, 6, "hook-shape fixture directory yields items")
+
+  -- Rex refuses a prompt over 512 KiB, so long rows are shortened and the oldest left out.
+  local long = {}
+  for i = 1, 2000 do
+    long[i] = rex.json.encode({ cmd = i .. (" é"):rep(400), cwd = "/w", snippet_line = ("x"):rep(16000), exit = 0 })
+  end
+  local fit, full = M.pick_items(long, 2000)
+  eq(#rex.json.encode(fit) < 512 * 1024, true, "long rows stay under Rex's prompt size limit")
+  eq(#fit > 500, true, "and most of them are still listed")
+  eq(full[fit[1].id], "2000" .. (" é"):rep(400), "the newest is listed first and typed in full")
+  eq(fit[1].title:match("^2000[ é]+…$") ~= nil, true, "a shortened title ends on a whole character")
+
+  -- A directory named like the binary, earlier on PATH, is not the binary.
+  local dir, name = bin:match("^(.*)/([^/]+)$")
+  eq(M.resolve_binary(name, { path = root .. "/target:" .. dir, home = "" }), dir .. "/" .. name, "found on PATH")
+  eq(M.resolve_binary("src", { path = root, home = "/nonexistent", amber_prefix = "", xdg_data_home = "" }), "src",
+    "a directory is not a binary")
 end
 
 eq(M.pick_failed("cancelled"), false, "cancel is quiet")

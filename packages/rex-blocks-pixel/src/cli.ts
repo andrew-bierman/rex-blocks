@@ -127,8 +127,10 @@ function hasPixelPackage(pkgDir: string): boolean {
   return fs.existsSync(path.join(pkgDir, "dist", "bootstrap.js"));
 }
 
+// Not the current directory: `open` in an untrusted checkout would run its code.
+// PIXEL_PACKAGE_DIR covers development setups.
 export function findPixelPackageDir(
-  roots: string[] = [path.dirname(process.execPath), import.meta.dir, process.cwd()],
+  roots: string[] = [path.dirname(process.execPath), import.meta.dir],
 ): string {
   if (process.env.PIXEL_PACKAGE_DIR) {
     return path.resolve(process.env.PIXEL_PACKAGE_DIR);
@@ -249,7 +251,6 @@ function resolvePixelAppEntry(): string {
   const candidates = [
     path.join(path.dirname(process.execPath), "pixel-app.js"),
     path.resolve(import.meta.dir, "../dist/pixel-app.js"),
-    path.resolve(process.cwd(), "dist/pixel-app.js"),
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) return candidate;
@@ -315,6 +316,8 @@ async function runPixelHost(bridgeUrl: string, transparent: boolean, theme?: str
   };
   delete env.ELECTRON_RUN_AS_NODE;
 
+  // The URL carries the access token, so it goes in the environment (REX_BLOCKS_URL)
+  // only: any local user can read a process's arguments.
   const extraArgs: string[] = [];
   if (transparent) extraArgs.push("--transparent");
   if (theme) extraArgs.push("--theme", theme);
@@ -324,7 +327,7 @@ async function runPixelHost(bridgeUrl: string, transparent: boolean, theme?: str
   if (pixelBin && jsRuntime) {
     const child = spawn(
       jsRuntime,
-      [pixelBin, entry, "--", "--url", bridgeUrl, ...extraArgs],
+      [pixelBin, entry, "--", ...extraArgs],
       {
         stdio: "inherit",
         env,
@@ -376,7 +379,7 @@ async function runPixelHost(bridgeUrl: string, transparent: boolean, theme?: str
   try {
     const child = spawn(
       electronBin,
-      [bootstrap, entry, "--url", bridgeUrl, ...extraArgs],
+      [bootstrap, entry, ...extraArgs],
       {
         stdio: ["inherit", "inherit", stderrFd],
         env,

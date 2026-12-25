@@ -150,7 +150,9 @@ done
 
 key o; wait_screen "focused the origin" || fail "jump"
 key q; sleep 1
-rex block ls -s "$S" | grep -q "${X##*-}" && fail "sidecar still open after q"
+# Full IDs: the default listing shortens them, so a match could never be found.
+OPEN=$(rex block ls -s "$S" -q --short=false) || fail "block ls"
+grep -qxF "$X" <<<"$OPEN" && fail "sidecar still open after q"
 
 # --list --json and --type-command staging handoff (blocks_pick backend).
 LIST_JSON=$("$BIN" --list --json --session "$S" --origin "$O" --ledger "$D/ledger.jsonl")

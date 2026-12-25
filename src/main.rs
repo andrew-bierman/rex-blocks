@@ -11,12 +11,13 @@ mod ui;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use app::{App, Effect, Live, Mode, Source};
-use clap::builder::{OsStringValueParser, TypedValueParser};
+use clap::builder::{NonEmptyStringValueParser, OsStringValueParser, TypedValueParser};
 use clap::{Parser, ValueEnum};
 use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind};
 use crossterm::execute;
@@ -46,10 +47,12 @@ impl CaptureFormat {
 #[command(version)]
 struct Args {
     /// Block id of the pane whose commands to show. Set by the `blocks_open` Lua action.
-    #[arg(long, env = "REX_BLOCKS_ORIGIN")]
+    // Rex reads an empty block or session as "the focused one", so an unset variable in a
+    // script would type into some other pane.
+    #[arg(long, env = "REX_BLOCKS_ORIGIN", value_parser = NonEmptyStringValueParser::new())]
     origin: String,
     /// Rex session id (defaults to the sidecar's own session, $REX_SESSION).
-    #[arg(long, env = "REX_SESSION")]
+    #[arg(long, env = "REX_SESSION", value_parser = NonEmptyStringValueParser::new())]
     session: String,
     /// Ledger directory (daily files in `commands/`) or one JSONL file (schema: docs/LEDGER-SCHEMA.md).
     #[arg(long, env = "REX_BLOCKS_LEDGER", value_parser = OsStringValueParser::new().map(PathBuf::from))]
@@ -74,7 +77,7 @@ struct Args {
     agent: bool,
     /// With --list: one JSON object per line (id, cmd, cwd, exit, actor, snippet_line) for
     /// scripts that type a command at a prompt. Commands with control characters or
-    /// newlines, and commands the hook truncated or redacted, are left out.
+    /// newlines, that the hook truncated or redacted, or that are not UTF-8 are left out.
     #[arg(long, requires = "list")]
     json: bool,
     /// Type CMD at the origin pane's prompt without Enter, then exit. Refuses when a
@@ -111,7 +114,8 @@ fn main() -> Result<()> {
     let bm_path = bookmarks::default_path();
     let mut app = App::new(bm_path.as_deref().map(bookmarks::load).unwrap_or_default());
     let rex = Rex::new(args.rex.clone(), args.session.clone());
-    let mut term = ratatui::init();
+    let stop = stop_flag().context("install signal handlers")?;
+    let mut term = ratatui::try_init().context("rex-blocks needs a terminal (or --list)")?;
     // ratatui's own panic hook restores the rest of the terminal.
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -119,10 +123,32 @@ fn main() -> Result<()> {
         hook(info);
     }));
     let _ = execute!(io::stdout(), EnableBracketedPaste);
-    let result = run(&mut term, &mut app, &args, &rex, ledger, bm_path);
+    let result = run(&mut term, &mut app, &args, &rex, ledger, bm_path, &stop);
     let _ = execute!(io::stdout(), DisableBracketedPaste);
-    ratatui::restore();
+    // Not `restore`, which panics when the terminal is already gone (SIGHUP).
+    let _ = ratatui::try_restore();
     result
+}
+
+/// Set by SIGTERM, SIGINT and SIGHUP, so the event loop can leave and restore the
+/// terminal. A second signal exits at once.
+fn stop_flag() -> io::Result<Arc<AtomicBool>> {
+    let stop = Arc::new(AtomicBool::new(false));
+    #[cfg(unix)]
+    for signal in [
+        signal_hook::consts::SIGTERM,
+        signal_hook::consts::SIGINT,
+        signal_hook::consts::SIGHUP,
+    ] {
+        signal_hook::flag::register_conditional_shutdown(signal, 128 + signal, stop.clone())?;
+        signal_hook::flag::register(signal, stop.clone())?;
+    }
+    Ok(stop)
+}
+
+/// A warning on stderr. `eprintln!` panics when stderr is closed, which would lose the rows.
+fn warn(message: std::fmt::Arguments) {
+    let _ = writeln!(io::stderr(), "rex-blocks: {message}");
 }
 
 /// Block ids are session-scoped, so an entry that names a session must name this one.
@@ -142,21 +168,21 @@ fn list(args: &Args, ledger: &Path) -> Result<()> {
         &args.session,
     );
     if l.stats().total() > 0 {
-        eprintln!(
-            "rex-blocks: skipped {} unreadable ledger lines",
+        warn(format_args!(
+            "skipped {} unreadable ledger lines",
             l.stats().total()
-        );
+        ));
     }
     if l.unreadable() > 0 {
-        eprintln!("rex-blocks: {} ledger files unreadable", l.unreadable());
+        warn(format_args!("{} ledger files unreadable", l.unreadable()));
     }
     if l.older_not_loaded() {
-        eprintln!("rex-blocks: older ledger history was not loaded");
+        warn(format_args!("older ledger history was not loaded"));
     }
     if !ledger.exists() {
         // Still exit 0 with no rows (the picker treats that as "nothing
         // recorded"), but a mistyped --ledger should not look like an idle pane.
-        eprintln!("rex-blocks: no ledger at {}", ledger.display());
+        warn(format_args!("no ledger at {}", ledger.display()));
     }
     let shown = select(&entries, args);
     let mut out = io::stdout().lock();
@@ -174,7 +200,7 @@ fn select<'a>(entries: &'a [Entry], args: &Args) -> Vec<&'a Entry> {
         .filter(|e| !args.failed || e.failed())
         .filter(|e| !args.agent || e.actor == ledger::Actor::Agent)
         .filter(|e| !args.json || !e.cmd.chars().any(char::is_control))
-        .filter(|e| !args.json || !(e.cmd_truncated || e.cmd_redacted()))
+        .filter(|e| !args.json || !e.cmd_inexact())
         .collect();
     if let Some(n) = args.limit {
         shown.drain(..shown.len().saturating_sub(n));
@@ -234,15 +260,22 @@ fn run(
     rex: &Rex,
     ledger_path: PathBuf,
     bm_path: Option<PathBuf>,
+    stop: &AtomicBool,
 ) -> Result<()> {
     let mut tail = Ledger::new(&ledger_path);
     // notify wakes the loop early; polling every second is the fallback and
     // also covers a missing parent directory or a watcher failure.
     let (tx, rx) = mpsc::channel();
     let _watcher = {
-        let mut w = notify::recommended_watcher(move |_| {
-            let _ = tx.send(());
-        })
+        // Changes only: the default also reports opens, so each poll's own open of the
+        // ledger would trigger the next poll.
+        let changes = notify::Config::default().with_event_kinds(notify::EventKindMask::CORE);
+        let mut w = notify::RecommendedWatcher::new(
+            move |_| {
+                let _ = tx.send(());
+            },
+            changes,
+        )
         .ok();
         // A single-file ledger is watched through its parent directory, which
         // may be $HOME or a source tree: never recurse into that.
@@ -268,6 +301,9 @@ fn run(
     let mut last_poll = Instant::now() - Duration::from_secs(10);
     let mut read_failed = false;
     loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         if rx.try_iter().count() > 0 || last_poll.elapsed() > Duration::from_secs(1) {
             last_poll = Instant::now();
             match tail.poll() {
@@ -316,7 +352,7 @@ fn run(
         let effect = app.handle_key(key);
         if effect == Effect::Quit {
             // Return focus to the origin pane, as a composer sidecar would.
-            let _ = rex.focus(&args.origin);
+            rex.focus_on_quit(&args.origin);
             return Ok(());
         }
         if let Err(e) = apply(effect, app, args, rex, bm_path.as_deref()) {
@@ -343,7 +379,20 @@ fn apply(
         Effect::BookmarkToggled { id, on } => {
             if let Some(p) = bm_path {
                 // Merge with the file so stars from other sidecars survive.
-                app.set_bookmarks(bookmarks::toggle(p, &id, on)?);
+                match bookmarks::toggle(p, &id, on) {
+                    Ok(saved) => app.set_bookmarks(saved),
+                    Err(e) => {
+                        // Do not show a star that was not saved.
+                        let mut shown = app.bookmarks.clone();
+                        if on {
+                            shown.remove(&id);
+                        } else {
+                            shown.insert(id);
+                        }
+                        app.set_bookmarks(shown);
+                        return Err(e);
+                    }
+                }
             }
         }
         Effect::CopyCommand => {

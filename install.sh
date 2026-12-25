@@ -3,9 +3,19 @@
 # Idempotent: re-running updates the checkout. It never edits init.lua; it prints the snippet.
 #   bash install.sh              # latest release tag
 #   REF=v0.1.0 bash install.sh   # a specific tag/branch/commit
-#   NO_BUILD=1 bash install.sh   # skip the mise build step
+#   NO_BUILD=1 bash install.sh   # skip the build step (mise, else cargo)
 # Env: REX_CONFIG_DIR (default ${XDG_CONFIG_HOME:-~/.config}/rex), REPO_URL (default the GitHub repo), REF, NO_BUILD.
 set -euo pipefail
+
+# The Lua side and the binary must match, so an upgrade that cannot build goes back.
+build_failed() {
+  if [ -n "$PREV" ] && git -C "$PLUGIN_DIR" -c advice.detachedHead=false checkout -q "$PREV"; then
+    echo "build failed; restored the previous checkout ($PREV)" >&2
+  else
+    echo "build failed; the sidecar is not installed" >&2
+  fi
+  exit 1
+}
 
 main() {
   case "${1:-}" in
@@ -15,12 +25,13 @@ Install or update rex-blocks into Rex's plugin directory and build the sidecar.
 Idempotent: re-running updates the checkout. It never edits init.lua; it prints the snippet.
   bash install.sh              # latest release tag
   REF=v0.1.0 bash install.sh   # a specific tag/branch/commit
-  NO_BUILD=1 bash install.sh   # skip the mise build step
+  NO_BUILD=1 bash install.sh   # skip the build step (mise, else cargo)
 Env: REX_CONFIG_DIR (default ${XDG_CONFIG_HOME:-~/.config}/rex), REPO_URL (default the GitHub repo), REF, NO_BUILD.
 USAGE
       exit 0 ;;
   esac
 
+  URL_GIVEN="${REPO_URL:-}"
   REPO_URL="${REPO_URL:-https://github.com/andrew-bierman/rex-blocks}"
   CONFIG_DIR="${REX_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/rex}"
   # The printed snippet must work from any directory.
@@ -30,16 +41,28 @@ USAGE
   command -v git >/dev/null || { echo "git is required" >&2; exit 1; }
   [ "$(uname -s)" = "Linux" ] || echo "warning: rex-blocks is documented for Linux hosts only" >&2
 
+  if [ -L "$PLUGIN_DIR" ]; then
+    echo "$PLUGIN_DIR is a symlink; not touching the checkout it points to. Update that yourself, or remove the link." >&2
+    exit 1
+  fi
   mkdir -p "$CONFIG_DIR/plugins"
+  PREV=""
   if [ -d "$PLUGIN_DIR/.git" ]; then
+    PREV="$(git -C "$PLUGIN_DIR" symbolic-ref --short -q HEAD || git -C "$PLUGIN_DIR" rev-parse -q --verify HEAD || true)"
+    [ -z "$URL_GIVEN" ] || git -C "$PLUGIN_DIR" remote set-url origin "$REPO_URL"
     # --force: a re-pointed upstream tag must update, not abort the re-run.
-    git -C "$PLUGIN_DIR" fetch -q --tags --force origin
+    # --prune: a deleted branch `foo` must not block a new `foo/bar`.
+    git -C "$PLUGIN_DIR" fetch -q --prune --tags --force origin
   else
     git -c advice.detachedHead=false clone -q "$REPO_URL" "$PLUGIN_DIR"
   fi
 
   if [ -z "${REF:-}" ]; then
-    REF="$(git -C "$PLUGIN_DIR" -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n1)"
+    # Ask the remote: a tag withdrawn there can still exist in this checkout.
+    # Prereleases (v1.2.3-rc.1) are installed only when nothing else was released.
+    TAGS="$(git -C "$PLUGIN_DIR" -c versionsort.suffix=- ls-remote --tags --refs --sort=-v:refname origin 'refs/tags/v*' | sed 's#^.*refs/tags/##')"
+    REF="$(sed -n '/-/!{p;q;}' <<<"$TAGS")"
+    [ -n "$REF" ] || REF="$(sed -n 1p <<<"$TAGS")"
     # The published v0.2.0 points to Cargo 0.1.0. Use the CI-verified
     # replacement only for that exact tag, preserving explicit rollback.
     if [ "$REF" = v0.2.0 ] &&
@@ -63,14 +86,19 @@ USAGE
     echo "         see https://github.com/andrew-bierman/rex-ledger" >&2
   fi
 
+  HOW="cd $(printf %q "$PLUGIN_DIR") && mise trust && mise install rust && mise run install"
   if [ -n "${NO_BUILD:-}" ]; then
-    echo "==> NO_BUILD set; to build the sidecar run: cd $PLUGIN_DIR && mise trust && mise install && mise run install"
+    echo "==> NO_BUILD set; to build the sidecar run: $HOW"
   elif command -v mise >/dev/null; then
     echo "==> building rex-blocks with mise (installs to ~/.local/bin)"
-    (cd "$PLUGIN_DIR" && mise trust && mise install && mise run install) </dev/null
+    # Only rust: a bare `mise install` also installs every tool in the user's own mise config.
+    (cd "$PLUGIN_DIR" && mise trust && mise install rust && mise run install) </dev/null || build_failed
+  elif command -v cargo >/dev/null; then
+    echo "==> building rex-blocks with cargo (installs to ~/.local/bin)"
+    (cd "$PLUGIN_DIR" && cargo install --path . --locked --root "$HOME/.local") </dev/null || build_failed
   else
-    echo "warning: mise not found; build the sidecar yourself:" >&2
-    echo "         cd $PLUGIN_DIR && mise trust && mise install && mise run install" >&2
+    echo "warning: neither mise nor cargo found; install one, then build the sidecar yourself:" >&2
+    echo "         $HOW" >&2
   fi
 
   case ":$PATH:" in

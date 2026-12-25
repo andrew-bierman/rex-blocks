@@ -25,6 +25,11 @@ def stop(process):
             process.wait()
 
 
+def interrupted(signum, _frame):
+    """Turn a signal into an exit so `finally` stops the server and removes the scratch directory."""
+    raise SystemExit(128 + signum)
+
+
 def scratch_directory():
     override = os.environ.get("REX_BLOCKS_SCRATCH_BASE")
     base = Path(override).expanduser() if override else Path.home() / ".cache" / "rbe"
@@ -262,6 +267,8 @@ def test_amber_readme_snippet(repo_root: Path, root: Path, rex_bin: str):
 
 
 def main():
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, interrupted)
     repo_root = Path(__file__).resolve().parent.parent
     rex_bin = shutil.which("rex")
     if not rex_bin:

@@ -82,6 +82,8 @@ pub struct App {
     pub filters: Filters,
     pub query: String,
     pub selected: usize,
+    /// First row the list drew last time, so moving up does not drag the view along.
+    pub list_offset: usize,
     pub mode: Mode,
     pub source: Source,
     pub scroll: usize,
@@ -115,6 +117,7 @@ impl App {
             filters: Filters::default(),
             query: String::new(),
             selected: 0,
+            list_offset: 0,
             mode: Mode::List,
             source: Source::Snippet,
             scroll: 0,
@@ -462,12 +465,13 @@ impl App {
     }
 
     fn ask_rerun(&mut self) -> Effect {
-        let Some((cmd, cwd, cut, redacted)) = self.selected_entry().map(|e| {
+        let Some((cmd, cwd, cut, redacted, garbled)) = self.selected_entry().map(|e| {
             (
                 e.cmd.clone(),
                 e.cwd.clone(),
                 e.cmd_truncated,
                 e.cmd_redacted(),
+                e.cmd_garbled(),
             )
         }) else {
             return Effect::None;
@@ -476,6 +480,8 @@ impl App {
             self.status = "refusing to re-run: the ledger truncated this command".into();
         } else if redacted {
             self.status = "refusing to re-run: the ledger redacted part of this command".into();
+        } else if garbled {
+            self.status = "refusing to re-run: the command is not valid UTF-8".into();
         } else if cmd.chars().any(char::is_control) {
             self.status =
                 "refusing to re-run: command contains control characters or newlines".into();

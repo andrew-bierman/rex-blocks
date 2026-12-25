@@ -12,6 +12,11 @@ import tempfile
 import time
 
 
+def interrupted(signum, _frame):
+    """Turn a signal into an exit so `finally` stops the server and removes the scratch directory."""
+    raise SystemExit(128 + signum)
+
+
 def find_rex():
     found = shutil.which("rex")
     if found:
@@ -393,6 +398,8 @@ def run_amber_bin_test(repo_root: Path, rex_bin: str, sidecar_bin: Path):
 
 
 if __name__ == "__main__":
+    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(signum, interrupted)
     repo_root = Path(__file__).resolve().parent.parent
     rex_bin = find_rex()
     sidecar_bin = find_sidecar(repo_root)

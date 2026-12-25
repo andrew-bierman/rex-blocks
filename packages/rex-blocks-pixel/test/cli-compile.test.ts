@@ -262,4 +262,50 @@ describe("compiled dist/rex-blocks-pixel binary", () => {
     const srcNoColors = buildWebViewSrc(cfg.bridgeUrl, undefined, undefined);
     expect(srcNoColors).toBe("http://127.0.0.1:1234/?token=abc");
   });
+
+  test("open runs the installed runtime, not one in the current directory, and keeps the token out of argv", async () => {
+    const cacheBase = path.join(os.homedir(), ".cache", "rex-pixel", "tmp");
+    fs.mkdirSync(cacheBase, { recursive: true });
+    const dir = fs.mkdtempSync(path.join(cacheBase, "open-"));
+    try {
+      const plant = (root: string, name: string) => {
+        const dist = path.join(root, "node_modules", "@zenbu-labs", "pixel", "dist");
+        fs.mkdirSync(dist, { recursive: true });
+        fs.writeFileSync(path.join(dist, "bootstrap.js"), "");
+        fs.writeFileSync(
+          path.join(dist, "bin.js"),
+          `require("fs").writeFileSync(${JSON.stringify(path.join(dir, "ran.json"))}, JSON.stringify(` +
+            `{ name: ${JSON.stringify(name)}, argv: process.argv, url: process.env.REX_BLOCKS_URL }));`,
+        );
+      };
+      plant(path.join(dir, "xdg", "rex-pixel"), "installed");
+      const cwd = path.join(dir, "checkout");
+      plant(cwd, "planted");
+      // Away from this package, whose own node_modules would be found first.
+      const bin = path.join(dir, "bin", "rex-blocks-pixel");
+      fs.mkdirSync(path.dirname(bin));
+      fs.copyFileSync(BINARY_PATH, bin, fs.constants.COPYFILE_FICLONE);
+      fs.chmodSync(bin, 0o755);
+      fs.writeFileSync(path.join(dir, "bin", "pixel-app.js"), "");
+
+      const env: Record<string, string | undefined> = { ...process.env, XDG_DATA_HOME: path.join(dir, "xdg") };
+      delete env.PIXEL_PACKAGE_DIR;
+      const proc = Bun.spawn(
+        [bin, "open", "--session", "s", "--origin", "b", "--ledger", LEGACY_FIXTURE],
+        { cwd, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" },
+      );
+      const stderr = await new Response(proc.stderr).text();
+      expect({ code: await proc.exited, stderr }).toEqual({ code: 0, stderr: "" });
+      const ran = JSON.parse(fs.readFileSync(path.join(dir, "ran.json"), "utf8")) as {
+        name: string;
+        argv: string[];
+        url: string;
+      };
+      expect(ran.name).toBe("installed");
+      expect(ran.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/\?token=[0-9a-f]{64}$/);
+      expect(ran.argv.join(" ")).not.toContain("token");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

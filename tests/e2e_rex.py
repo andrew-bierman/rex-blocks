@@ -110,7 +110,7 @@ def record(ledger, session, block, command, exit_code=0):
         out.write(json.dumps(row) + "\n")
 
 
-def check_workflows(rex, ledger):
+def check_workflows(rex, ledger, sidecar):
     session, first = rex.new("workflow")
     pinned = f"[ \"$REX_BLOCKS_REX\" = {shlex.quote(rex.env['REX_BLOCKS_REX'])} ] && printf 'pin-%s\\n' ok"
     rex("send", "-s", session, "-b", first, pinned + "\n")
@@ -157,6 +157,37 @@ def check_workflows(rex, ledger):
     rex("session", "kill", other)
     print("PASS block=ID: another session's pane is listed or refused clearly; an unknown pane is an error", flush=True)
 
+    # A label is looked up in the caller's session, even when another session has that label.
+    here, here_first = rex.new("label-caller")
+    here_api = rex.json("split", "-s", here, "-b", here_first, "--shell=none", "--", *SHELL)["block_ids"][0]
+    far, far_first = rex.new("api")
+    far_api = rex.json("split", "-s", far, "-b", far_first, "--shell=none", "--", *SHELL)["block_ids"][0]
+    rex("block", "rename", "-s", here, here_api, "api")
+    rex("block", "rename", "-s", far, far_api, "api")
+    labelled = rex.json("do", "blocks_open", "-s", here, "-b", here_first, "block=api")
+    assert labelled["origin"] == here_api, f"block=api left the caller's session: {labelled}"
+    rex("session", "kill", here)
+    rex("session", "kill", far)
+    print("PASS block=LABEL: resolves in the caller's session, not one with that label", flush=True)
+
+    # Rex caps a prompt at 512 KiB; reaching the "no client" answer means it accepted this one.
+    # A separate ledger, so these rows stay out of the other checks.
+    big = rex.root / "big.jsonl"
+    with big.open("w") as out:
+        for i in range(500):
+            out.write(json.dumps({"ts": 1000 + i, "cmd": f"echo {i} " + "x" * 1500, "rex_block": first}) + "\n")
+    picked = rex.json("do", "blocks_pick", "-s", session, "-b", first, f"ledger={big}")
+    assert picked.get("reason") == "no_client", f"a long history broke the prompt: {picked}"
+    print("PASS blocks_pick: a long history fits Rex's prompt limit", flush=True)
+
+    # A sidecar that fails without a word still gets a reason.
+    silent = rex.root / "bin/silent"
+    silent.write_text("#!/bin/sh\nexit 3\n")
+    silent.chmod(0o700)
+    failed = rex("do", "blocks_open", "-s", session, "-b", first, f"binary={silent}", check=False)
+    assert failed.returncode != 0 and "exit 3" in failed.stderr, failed
+    print("PASS blocks_open: a silent failure names the exit status", flush=True)
+
     # A panel belongs to the origin's window, even when another window is active.
     home = rex.window_of(session, first)
     away = rex.json("run", "-s", session, "--shell=none", "--", *SHELL)["block_ids"][0]
@@ -178,6 +209,31 @@ def check_workflows(rex, ledger):
     rex("send", "-s", session, "-b", view, "q")
     wait_for(lambda: view not in rex.blocks(session), "the view to close")
     print("PASS paste: pasted text runs nothing", flush=True)
+
+    # `exec python3` makes Python the pane's root process; its `>>>` must not pass for a shell prompt.
+    rex("send", "-s", session, "-b", second, "exec python3 -q\n")
+    rex.wait_text(session, second, ">>>")
+    record(ledger, session, second, "print(6*7)")
+    view = rex.json("do", "blocks_open", "-s", session, "-b", second)["block_id"]
+    rex.wait_text(session, view, "print(6*7)")
+    rex("send", "-s", session, "-b", view, "G")
+    rex("send", "-s", session, "-b", view, "r")
+    rex.wait_text(session, view, "Re-run")
+    rex("send", "-s", session, "-b", view, "y")
+    rex.wait_text(session, view, "not re-running: python3")
+    assert "print" not in rex.capture(session, second), "a command was typed into Python"
+    rex("send", "-s", session, "-b", view, "q")
+    wait_for(lambda: view not in rex.blocks(session), "the view to close")
+    print("PASS re-run: refused when the pane's root process is not a shell", flush=True)
+
+    # Rex reads an empty block ID as the focused pane, so the sidecar must not pass one on.
+    shown = rex.capture(session, first)
+    rex("focus", "-s", session, first)
+    typed = subprocess.run([sidecar, "--origin", "", "--session", session, "--type-command=echo wrong-pane"],
+                           env=rex.env, text=True, capture_output=True, timeout=40)
+    assert typed.returncode == 2, typed
+    assert rex.capture(session, first) == shown, "an empty --origin typed into the focused pane"
+    print("PASS --type-command: an empty --origin is refused", flush=True)
 
     # A failed open must not leave a pane behind.
     before = rex.blocks(session)
@@ -247,7 +303,7 @@ def run(root, binary, sidecar):
             print(f"Isolated Rex {identity['rex_version']} (API {identity['api_revision']})", flush=True)
             check_config(rex, config)
             run_fixture(rex, root, sidecar, [str(shim), "do", "tests/lua_unit.lua"], "Lua unit script in real Rex")
-            check_workflows(rex, ledger)
+            check_workflows(rex, ledger, sidecar)
             run_fixture(rex, root, sidecar, ["bash", "scripts/smoke.sh"], "scripts/smoke.sh")
             assert not rex.json("session", "ls")["sessions"], "the E2E run left sessions behind"
         except BaseException:
