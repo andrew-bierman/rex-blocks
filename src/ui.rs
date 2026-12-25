@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style, Stylize},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
 };
@@ -124,10 +124,7 @@ fn list(f: &mut Frame, app: &mut App, area: Rect, view: &View) {
     let vis = app.visible();
     if vis.is_empty() {
         let msg = empty_message(app, view.ledger_path, view.ledger_exists);
-        f.render_widget(
-            Paragraph::new(msg).dark_gray().wrap(Wrap { trim: true }),
-            area,
-        );
+        f.render_widget(Paragraph::new(msg).wrap(Wrap { trim: true }), area);
         return;
     }
     let show_preview = area.height >= 10 && area.width >= 44;
@@ -526,6 +523,56 @@ mod tests {
         app.skipped = 2;
         let unreadable = empty_message(&app, p, true);
         assert!(unreadable.contains("No readable commands for this pane"));
+    }
+
+    #[test]
+    fn empty_missing_ledger_renders_helpful_message() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = App::new(Default::default());
+        let backend = TestBackend::new(80, 20);
+        let mut term = Terminal::new(backend).unwrap();
+        let view = View {
+            origin: "pane:01a20c08-8af6",
+            tail_note: "/home/u/.local/share/rex-ledger (polling)",
+            ledger_path: Path::new("/home/u/.local/share/rex-ledger"),
+            ledger_exists: false,
+        };
+        term.draw(|f| draw(f, &mut app, &view)).unwrap();
+        let buf = term.backend().buffer().clone();
+        let out: String = (0..20)
+            .map(|y| (0..80).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(out.contains("blocks"), "missing header:\n{out}");
+        assert!(
+            out.contains("No ledger found at /home/u/.local/share/rex-ledger"),
+            "missing empty message:\n{out}"
+        );
+        assert!(
+            out.contains("rex-ledger shell hook"),
+            "missing hook hint:\n{out}"
+        );
+        assert!(
+            out.contains("Press q to close"),
+            "missing close hint:\n{out}"
+        );
+        assert!(out.contains("j/k move"), "missing footer:\n{out}");
+    }
+
+    #[test]
+    fn empty_existing_ledger_renders_helpful_message() {
+        let mut app = App::new(Default::default());
+        let out = render_text(&mut app, 80, 20);
+        assert!(out.contains("blocks"), "missing header:\n{out}");
+        assert!(
+            out.contains("No commands recorded for this pane yet"),
+            "missing empty message:\n{out}"
+        );
+        assert!(
+            out.contains("press q to close"),
+            "missing close hint:\n{out}"
+        );
+        assert!(out.contains("j/k move"), "missing footer:\n{out}");
     }
 
     fn sample_app() -> App {
