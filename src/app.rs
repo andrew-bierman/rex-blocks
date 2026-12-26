@@ -260,13 +260,14 @@ impl App {
                     a.entries.push(e);
                 }
             }
+            // The list is oldest first. A row can arrive out of order: a shell still
+            // writing yesterday's file after midnight, or a tailer reset re-emitting rows
+            // that were evicted earlier. Order by time, also before dropping "the oldest"
+            // or the newest rows would be the ones lost.
+            if !a.entries.is_sorted_by(|x, y| x.ts <= y.ts) {
+                a.entries.sort_by(|x, y| x.ts.total_cmp(&y.ts));
+            }
             if a.entries.len() > a.max_entries {
-                // A tailer reset re-emits rows that were evicted earlier; they
-                // arrive after newer ones, so order by time before dropping
-                // "the oldest" or the newest rows would be the ones lost.
-                if !a.entries.is_sorted_by(|x, y| x.ts <= y.ts) {
-                    a.entries.sort_by(|x, y| x.ts.total_cmp(&y.ts));
-                }
                 let n = a.entries.len() - a.max_entries;
                 for e in a.entries.drain(..n) {
                     a.ids.remove(&e.id);
@@ -505,9 +506,10 @@ impl App {
             self.status = "refusing to re-run: the ledger redacted part of this command".into();
         } else if garbled {
             self.status = "refusing to re-run: the command is not valid UTF-8".into();
-        } else if cmd.chars().any(char::is_control) {
-            self.status =
-                "refusing to re-run: command contains control characters or newlines".into();
+        } else if cmd.chars().any(crate::ledger::is_unsafe_char) {
+            self.status = "refusing to re-run: command contains control characters, newlines \
+                           or invisible text"
+                .into();
         } else {
             self.confirm_from = self.mode;
             self.pending_rerun = Some((cmd, cwd));
@@ -641,6 +643,61 @@ mod tests {
     }
 
     #[test]
+    fn rerun_refuses_invisible_and_bidirectional_characters() {
+        // The prompt would show `echo safe` while the shell runs more, or the reverse.
+        for cmd in [
+            "echo safe\u{202e} ; rm -rf ~",
+            "echo\u{200b}x",
+            "echo \u{2066}x",
+            "echo x\u{feff}",
+            "echo \u{e0041}",
+        ] {
+            let mut a = App::new(BTreeSet::new());
+            let line = format!(
+                r#"{{"ts":1,"cmd":{},"rex_block":"b"}}"#,
+                serde_json::json!(cmd)
+            );
+            a.push(vec![parse_line(&line).unwrap()]);
+            a.handle_key(key('r'));
+            assert_eq!(a.mode, Mode::List, "{cmd:?}");
+            assert!(a.status.contains("refusing"), "{cmd:?}");
+        }
+        // Joiners are part of emoji and several scripts.
+        let mut a = App::new(BTreeSet::new());
+        a.push(vec![
+            parse_line(
+                "{\"ts\":1,\"cmd\":\"echo \u{1f468}\u{200d}\u{1f469}\",\"rex_block\":\"b\"}",
+            )
+            .unwrap(),
+        ]);
+        a.handle_key(key('r'));
+        assert_eq!(a.mode, Mode::ConfirmRerun);
+    }
+
+    #[test]
+    fn a_row_from_an_older_day_file_is_placed_by_time_not_arrival() {
+        // After midnight a shell still writes yesterday's file: its row is older than rows
+        // already shown, and must not be listed (or selected) as the newest.
+        let row = |ts: u32, cmd: &str| {
+            parse_line(&format!(r#"{{"ts":{ts},"cmd":"{cmd}","rex_block":"b"}}"#)).unwrap()
+        };
+        let mut a = App::new(BTreeSet::new());
+        a.push(vec![row(10, "one"), row(30, "three")]);
+        a.push(vec![row(20, "two")]);
+        assert_eq!(cmds(&mut a), ["one", "two", "three"]);
+        assert_eq!(
+            a.selected_entry().unwrap().cmd,
+            "three",
+            "still following the newest"
+        );
+        // A selection on an older row stays on it while another is inserted before it.
+        a.handle_key(key('g'));
+        a.push(vec![row(5, "zero")]);
+        assert_eq!(a.selected_entry().unwrap().cmd, "one");
+        assert_eq!(cmds(&mut a), ["zero", "one", "two", "three"]);
+    }
+
+    #[test]
     fn rerun_refuses_truncated_commands() {
         let mut a = App::new(BTreeSet::new());
         a.push(vec![
@@ -708,7 +765,7 @@ mod tests {
         // The newest row was selected, so the selection still follows.
         let mut row = many(1);
         row[0].id = "new".into();
-        row[0].ts = 100.0;
+        row[0].ts = 3_000_000_000.0;
         row[0].cmd = "new".into();
         a.push(row);
         a.handle_key(key('f'));
@@ -760,9 +817,13 @@ mod tests {
         assert_eq!(a.output_text(), None, "sleep 100 has no snippet");
     }
 
+    /// Rows newer than every fixture row, as rows that arrive later are.
     fn many(n: usize) -> Vec<Entry> {
         (0..n)
-            .map(|i| parse_line(&format!(r#"{{"ts":{i},"cmd":"c{i}","rex_block":"b"}}"#)).unwrap())
+            .map(|i| {
+                let ts = 2_000_000_000 + i;
+                parse_line(&format!(r#"{{"ts":{ts},"cmd":"c{i}","rex_block":"b"}}"#)).unwrap()
+            })
             .collect()
     }
 

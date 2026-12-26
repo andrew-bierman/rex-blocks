@@ -273,8 +273,10 @@ impl Rex {
         const CLEAR: &str = "\u{5}\u{15}";
         // Callers check this too, but the bytes are written raw: a newline would
         // run the first line before the read-back below could refuse it.
-        if cmd.chars().any(char::is_control) {
-            bail!("not typing: the command contains control characters or newlines");
+        if cmd.chars().any(crate::ledger::is_unsafe_char) {
+            bail!(
+                "not typing: the command contains control characters, newlines or invisible text"
+            );
         }
         self.write(block, CLEAR)?;
         std::thread::sleep(SETTLE);
@@ -552,6 +554,16 @@ mod tests {
         assert!(e.to_string().contains("control characters"), "{e}");
         let e = r.stage("block:1", "echo \u{1b}[2J").unwrap_err();
         assert!(e.to_string().contains("control characters"), "{e}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn text_that_hides_or_reorders_is_refused_before_anything_is_written() {
+        let r = fake("true");
+        for cmd in ["echo a\u{202e}b", "echo a\u{200b}b"] {
+            let e = r.stage("block:1", cmd).unwrap_err();
+            assert!(e.to_string().contains("control characters"), "{e}");
+        }
     }
 
     #[test]
