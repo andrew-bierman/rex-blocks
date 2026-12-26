@@ -55,9 +55,11 @@ pub fn slice_after_command<'a>(capture: &'a str, cmd: &str) -> Option<Slice<'a>>
     let at = *hits.last()?;
     let mut symbols: Vec<&str> = hits.iter().filter_map(|&i| symbol_of(lines[i])).collect();
     // The live prompt (last line) may carry a different symbol, e.g. after a failure.
+    // While the command still runs, that line is its output: only take a symbol a shell
+    // prompt ends in, or `}` there would cut the output at the first `}`.
     if let Some(last) = lines.iter().rev().find(|l| !l.trim().is_empty())
+        && crate::rex::looks_like_empty_prompt(last)
         && let Some(w) = last.split_whitespace().last()
-        && prompt_symbol(w)
     {
         symbols.push(w);
     }
@@ -155,6 +157,22 @@ mod tests {
                 .lines
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn output_of_a_running_program_does_not_teach_a_prompt_symbol() {
+        // The command is still running, so the last line is its own output, not a prompt.
+        for end in ["}", "]", ")", "|", "=", "a ->  50%"] {
+            let cap = format!("$ tail -f log\nx = {end}\nmore\n{end}");
+            assert_eq!(
+                slice_after_command(&cap, "tail -f log").unwrap().lines,
+                [&format!("x = {end}"), "more", end],
+                "{end}"
+            );
+        }
+        // A live prompt whose symbol changed still ends the output.
+        let cap = "~/a $ false\nno\n~/a ✗ ";
+        assert_eq!(lines(cap, "false"), ["no"]);
     }
 
     #[test]

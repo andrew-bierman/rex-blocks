@@ -85,7 +85,8 @@ USAGE
   if git -C "$PLUGIN_DIR" show-ref -q --verify "refs/remotes/origin/$REF"; then
     git -C "$PLUGIN_DIR" -c advice.detachedHead=false checkout -q "origin/$REF"
   else
-    git -C "$PLUGIN_DIR" -c advice.detachedHead=false checkout -q "$REF"
+    # --detach: a REF that only names a file would otherwise "check out" that path and succeed.
+    git -C "$PLUGIN_DIR" -c advice.detachedHead=false checkout -q --detach "$REF"
   fi
   echo "==> installed rex-blocks $REF ($(git -C "$PLUGIN_DIR" rev-parse --short HEAD)) in $PLUGIN_DIR"
 

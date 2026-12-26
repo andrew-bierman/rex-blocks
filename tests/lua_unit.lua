@@ -146,6 +146,9 @@ local empty_ledger_argv = M.argv({ binary = "b", ledger = "" }, "S", "B")
 eq(table.concat(empty_ledger_argv, " "), "b --session S --origin B", "empty ledger omitted from argv")
 local empty_list_argv = M.list_argv({ binary = "b", pick_limit = 5 }, "S", "B", { ledger = "" })
 eq(table.concat(empty_list_argv, " "), "b --list --json --session S --origin B --limit 5", "empty ledger omitted from list_argv")
+-- `ledger=$UNSET` must not replace the configured ledger with the sidecar's default.
+local configured = M.list_argv({ binary = "b", pick_limit = 5, ledger = "/l" }, "S", "B", { ledger = "" })
+eq(configured[#configured], "/l", "empty ledger arg keeps the configured ledger")
 local weird_ledger = "/tmp/my 'dir' & \"quotes\"/ledger.jsonl"
 local weird_argv = M.argv({ binary = "b", ledger = weird_ledger }, "S", "B")
 eq(weird_argv[7], weird_ledger, "spaces and quotes preserved as single argv element")
