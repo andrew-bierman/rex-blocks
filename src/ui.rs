@@ -131,33 +131,40 @@ fn list(f: &mut Frame, app: &mut App, area: Rect, view: &View) {
     }
     let show_preview = area.height >= 10 && area.width >= 44;
     let now = now_secs();
-    let items: Vec<ListItem> = vis
-        .iter()
-        .map(|&i| {
-            item(
-                &app.entries[i],
-                app.bookmarks.contains(&app.entries[i].id),
-                now,
-                area.width,
-                show_preview,
-            )
-        })
-        .collect();
+    let row = |&i: &usize| {
+        item(
+            &app.entries[i],
+            app.bookmarks.contains(&app.entries[i].id),
+            now,
+            area.width,
+            show_preview,
+        )
+    };
     // Keep the view where it was, but never scrolled past the point where the last rows
     // fill the pane (after a filter, a resize or dropped entries).
     let mut free = area.height as usize;
-    let fits = items.iter().rev().take_while(|i| {
+    let fits = vis.iter().rev().map(row).take_while(|i| {
         let fits = i.height() <= free;
         free = free.saturating_sub(i.height());
         fits
     });
-    let last_offset = items.len() - fits.count().max(1);
-    let mut state = ListState::default()
-        .with_offset(app.list_offset.min(last_offset))
-        .with_selected(Some(app.selected));
+    let last_offset = vis.len() - fits.count().max(1);
+    // Build only the rows that can be on screen: doing it for all 20,000 on every frame
+    // made each key take a noticeable time. An item is at least two rows high, so
+    // `most` of them always reach past the bottom of the pane.
+    let most = area.height as usize / 2 + 1;
+    let selected = app.selected.min(vis.len() - 1);
+    let start = app
+        .list_offset
+        .min(last_offset)
+        .min(selected)
+        .max(selected.saturating_sub(most));
+    let end = (start.max(selected) + most).min(vis.len());
+    let items: Vec<ListItem> = vis[start..end].iter().map(row).collect();
+    let mut state = ListState::default().with_selected(Some(selected - start));
     let list = List::new(items).highlight_style(Style::new().bg(Color::Indexed(238)));
     f.render_stateful_widget(list, area, &mut state);
-    app.list_offset = state.offset();
+    app.list_offset = start + state.offset();
 }
 
 fn item(e: &Entry, starred: bool, now: f64, width: u16, show_preview: bool) -> ListItem<'static> {
@@ -649,6 +656,70 @@ mod tests {
 
     fn render_text(app: &mut App, width: u16, height: u16) -> String {
         render_with(app, width, height, "tailing live")
+    }
+
+    #[test]
+    fn drawing_only_nearby_rows_shows_what_drawing_all_of_them_would() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = App::new(Default::default());
+        app.push(
+            (0..60)
+                .map(|i| {
+                    // Two to five rows high, so offsets cannot be guessed from the index.
+                    let snippet = ["", "one", "one\\ntwo"][i % 3];
+                    let l = format!(
+                        r#"{{"ts":{i},"cmd":"cmd-{i}","rex_block":"b","snippet":"{snippet}"}}"#
+                    );
+                    crate::ledger::parse_line(&l).unwrap()
+                })
+                .collect(),
+        );
+        let mut offset = 0;
+        // Jumps, single steps and resizes, each starting from the offset the last one left.
+        for step in 0..600_usize {
+            app.selected = match step % 7 {
+                0 => step * 37 % 60,
+                1 | 2 => app.selected.saturating_sub(1),
+                _ => (app.selected + 1).min(59),
+            };
+            let height = [1, 2, 3, 9, 10, 13, 24, 200][step / 5 % 8];
+            let area = Rect::new(0, 0, 50, height);
+            let view = View {
+                origin: "",
+                tail_note: "",
+                ledger_path: Path::new(""),
+                ledger_exists: true,
+            };
+            let mut term = Terminal::new(TestBackend::new(50, height)).unwrap();
+            term.draw(|f| list(f, &mut app, area, &view)).unwrap();
+            let got = term.backend().buffer().clone();
+
+            let items: Vec<ListItem> = app
+                .entries
+                .iter()
+                .map(|e| item(e, false, now_secs(), 50, height >= 10))
+                .collect();
+            let mut free = height as usize;
+            let fits = items
+                .iter()
+                .rev()
+                .take_while(|i| {
+                    let fits = i.height() <= free;
+                    free = free.saturating_sub(i.height());
+                    fits
+                })
+                .count();
+            let mut state = ListState::default()
+                .with_offset(offset.min(items.len() - fits.max(1)))
+                .with_selected(Some(app.selected));
+            let all = List::new(items).highlight_style(Style::new().bg(Color::Indexed(238)));
+            let mut term = Terminal::new(TestBackend::new(50, height)).unwrap();
+            term.draw(|f| f.render_stateful_widget(all, area, &mut state))
+                .unwrap();
+            offset = state.offset();
+            assert_eq!(app.list_offset, offset, "step {step}, height {height}");
+            assert_eq!(&got, term.backend().buffer(), "step {step}");
+        }
     }
 
     fn render_with(app: &mut App, width: u16, height: u16, tail_note: &str) -> String {

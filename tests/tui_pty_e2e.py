@@ -185,6 +185,44 @@ def check_copy_live_output(home):
     print("PASS copy: live output without the upper line of the next prompt", flush=True)
 
 
+def check_live_output_of_an_earlier_run(home):
+    # `clear` removed the first run from the screen, so only the ledger knows there were two.
+    ledger = home / "twice.jsonl"
+    ledger.write_text(row("run1", "make", 1000) + row("clear", "clear", 2000) + row("run2", "make", 3000))
+    (home / "screen").write_text("$ make\nsecond-run\n$ \n")
+    script = f'[ "$1" = capture ] && cat "{home}/screen"\nexit 0'
+    for keys, repeated in (("g\r", True), ("G\r", False)):
+        with Tui(home, ledger, rex_script=script) as tui:
+            tui.wait("clear")
+            tui.key(keys)
+            tui.wait("second-run")
+            tui.pump(0.3)
+            assert (b"more than once" in tui.out) == repeated, f"{keys!r}: {tui.out!r}"
+    print("PASS live: output of a later run is not passed off as an earlier one's", flush=True)
+
+
+def check_full_list_stays_responsive(home):
+    ledger = home / "full.jsonl"
+    ledger.write_text("".join(row(f"id{i}", f"command-{i}", 1000 + i) for i in range(20_000)))
+    with Tui(home, ledger) as tui:
+        tui.wait("command-19999", timeout=60)
+
+        def cpu():
+            fields = Path(f"/proc/{tui.process.pid}/stat").read_text().rsplit(")", 1)[1].split()
+            return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+        if not Path("/proc/self/stat").exists():
+            print("SKIP full list: needs /proc", flush=True)
+            return
+        before, mark = cpu(), len(tui.out)
+        tui.key("k" * 40 + "/")
+        tui.wait("type to filter", timeout=120, since=mark)
+        # CPU time, not elapsed time, so a busy machine does not fail this.
+        used = cpu() - before
+    assert used < 4, f"41 keys on a full list took {used:.1f}s of CPU"
+    print("PASS list: 20,000 rows do not slow down each key", flush=True)
+
+
 def check_late_row_beside_a_large_file(home):
     ledger = home / "ledger"
     (ledger / "commands").mkdir(parents=True)
@@ -243,6 +281,8 @@ def main():
         check_bookmarks(home, ledger)
         check_concurrent_stars(home)
         check_copy_live_output(home)
+        check_live_output_of_an_earlier_run(home)
+        check_full_list_stays_responsive(home)
         check_late_row_beside_a_large_file(home)
         check_permissions(home)
 

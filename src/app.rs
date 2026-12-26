@@ -51,7 +51,8 @@ pub enum Effect {
 pub struct Live {
     pub entry_id: String,
     pub lines: Result<Vec<String>, String>,
-    /// The command appeared at more than one prompt; the last one was used.
+    /// The command ran more than once (at several prompts, or by the ledger); the last
+    /// one was used.
     pub repeated: bool,
 }
 
@@ -187,6 +188,18 @@ impl App {
     pub fn selected_entry(&mut self) -> Option<&Entry> {
         let vis = self.visible();
         vis.get(self.selected).map(|&i| &self.entries[i])
+    }
+
+    /// A later entry looks the same in a capture, which is searched for the first
+    /// line of a command: the output found there is that entry's, not this one's.
+    pub fn selected_ran_again(&mut self) -> bool {
+        let vis = self.visible();
+        let Some(&at) = vis.get(self.selected) else {
+            return false;
+        };
+        let first = |e: &Entry| e.cmd.lines().next().map(|l| l.trim().to_owned());
+        let shown = first(&self.entries[at]);
+        self.entries[at + 1..].iter().any(|e| first(e) == shown)
     }
 
     /// Run `change`, then keep the same entry selected (or clamp).

@@ -430,6 +430,7 @@ fn apply(
             else {
                 return Ok(());
             };
+            let ran_again = app.selected_ran_again();
             let cap = rex
                 .capture(&args.origin, "text")
                 .map_err(|e| format!("{e:#}"));
@@ -438,7 +439,8 @@ fn apply(
                 Ok(cap) => match slice::slice_after_command(&cap, &cmd) {
                     Some(s) => (
                         Ok(s.lines.into_iter().map(str::to_owned).collect()),
-                        s.repeated,
+                        // `clear` can leave only the later run on the screen.
+                        s.repeated || ran_again,
                     ),
                     None => (
                         Err("command not found at a prompt line in the scrollback (scrolled out, wrapped, alternate screen, or unrecognised prompt)".to_string()),

@@ -154,6 +154,12 @@ def check_workflows(rex, ledger, sidecar):
     assert (rex.blocks(session), rex.blocks(other)) == before, "a refused blocks_open changed a layout"
     unknown = rex("do", "blocks_pick", "-s", other, "-b", elsewhere, "block=no-such-pane", check=False)
     assert unknown.returncode != 0 and "no pane matches block no-such-pane" in unknown.stderr, unknown
+    # An unset variable in `block=$PANE` must not become the focused pane.
+    before = (rex.blocks(session), rex.blocks(other))
+    for action in ("blocks_open", "blocks_pick"):
+        empty = rex("do", action, "-s", other, "-b", elsewhere, "block=", check=False)
+        assert empty.returncode != 0 and "block is empty" in empty.stderr, empty
+    assert (rex.blocks(session), rex.blocks(other)) == before, "an empty block= changed a layout"
     rex("session", "kill", other)
     print("PASS block=ID: another session's pane is listed or refused clearly; an unknown pane is an error", flush=True)
 
