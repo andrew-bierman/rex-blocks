@@ -84,8 +84,10 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
       theme = argv[++i];
     } else if (arg === "--port") {
       if (i + 1 >= argv.length) throw new Error("--port requires a port number.");
-      const parsed = Number(argv[++i]);
-      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
+      const raw = argv[++i];
+      // Number() would take "", " ", "1e3" and "0x10".
+      const parsed = /^\d{1,5}$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isInteger(parsed) || parsed > 65535) {
         throw new Error(`Invalid port: ${argv[i]}`);
       }
       port = parsed;
