@@ -63,6 +63,9 @@ g tag -f v0.2.0 main >/dev/null
 inst env -u REF || fail "re-run failed after an upstream tag moved"
 [ "$(head_of)" = "$(g rev-parse main)" ] || fail "moved tag: not on the new commit"
 
+# A mistyped REF that names a file is not "checked out" as a path and reported installed.
+if inst env REF=f; then fail "a path was accepted as REF"; fi
+
 # A prerelease is not the latest release, and version order is numeric.
 g tag v0.9.0 v0.1.0; g tag v0.10.0 main; echo rc > "$UP/f"; g commit -qam rc; g tag v0.11.0-rc.1
 inst env -u REF
