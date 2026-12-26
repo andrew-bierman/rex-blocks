@@ -93,12 +93,14 @@ pub fn is_unsafe_char(c: char) -> bool {
     c.is_control() || is_invisible(c)
 }
 
-/// Make captured output safe to draw: strip ANSI sequences, expand tabs and
-/// drop remaining control characters (a stray `\r` would corrupt the TUI).
+/// Make captured output safe to draw: strip ANSI sequences, expand tabs, drop
+/// remaining control characters (a stray `\r` would corrupt the TUI) and show
+/// invisible or reordering characters as `\u{fffd}` instead of letting them act.
 fn sanitize(s: &str) -> String {
     strip_ansi_escapes::strip_str(s.replace('\t', "    "))
         .chars()
         .filter(|c| !c.is_control() || *c == '\n')
+        .map(|c| if is_invisible(c) { '\u{fffd}' } else { c })
         .collect()
 }
 
@@ -694,6 +696,17 @@ mod tests {
     fn snippet_is_sanitised_for_drawing() {
         let l = r#"{"ts":1,"cmd":"x","rex_block":"b","snippet":"\u001b[31mred\u001b[0m\r\na\tb"}"#;
         assert_eq!(parse_line(l).unwrap().snippet.unwrap(), "red\na    b");
+    }
+
+    #[test]
+    fn snippet_hides_no_invisible_or_bidirectional_characters() {
+        let l = r#"{"ts":1,"cmd":"x","rex_block":"b","snippet":"ok a\u202eb\u200bc \ud83d\udc68\u200d\ud83d\udcbb"}"#;
+        let s = parse_line(l).unwrap().snippet.unwrap();
+        assert!(
+            !s.chars().any(is_invisible),
+            "invisible text reached the screen: {s:?}"
+        );
+        assert!(s.contains('\u{200d}'), "joiners are kept for emoji: {s:?}");
     }
 
     #[test]
