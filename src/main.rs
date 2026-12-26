@@ -76,8 +76,8 @@ struct Args {
     #[arg(long, requires = "list")]
     agent: bool,
     /// With --list: one JSON object per line (id, cmd, cwd, exit, actor, snippet_line) for
-    /// scripts that type a command at a prompt. Commands with control characters or
-    /// newlines, that the hook truncated or redacted, or that are not UTF-8 are left out.
+    /// scripts that type a command at a prompt. Commands with control characters,
+    /// newlines or invisible text, that the hook truncated or redacted, or that are not UTF-8 are left out.
     #[arg(long, requires = "list")]
     json: bool,
     /// Type CMD at the origin pane's prompt without Enter, then exit. Refuses when a
@@ -103,8 +103,8 @@ fn main() -> Result<()> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(ledger::default_path);
     if let Some(cmd) = &args.type_command {
-        if cmd.chars().any(char::is_control) {
-            bail!("not typing: the command contains control characters");
+        if cmd.chars().any(ledger::is_unsafe_char) {
+            bail!("not typing: the command contains control characters or invisible text");
         }
         return Rex::new(args.rex.clone(), args.session.clone()).type_command(&args.origin, cmd);
     }
@@ -199,7 +199,7 @@ fn select<'a>(entries: &'a [Entry], args: &Args) -> Vec<&'a Entry> {
         .iter()
         .filter(|e| !args.failed || e.failed())
         .filter(|e| !args.agent || e.actor == ledger::Actor::Agent)
-        .filter(|e| !args.json || !e.cmd.chars().any(char::is_control))
+        .filter(|e| !args.json || !e.cmd.chars().any(ledger::is_unsafe_char))
         .filter(|e| !args.json || !e.cmd_inexact())
         .collect();
     if let Some(n) = args.limit {
@@ -551,6 +551,18 @@ mod tests {
         assert_eq!(cmds(&["--list", "--failed", "--agent"]), ["false"]);
         assert_eq!(cmds(&["--list"]).len(), 5, "plain list keeps every row");
         assert_eq!(cmds(&["--list", "--limit", "0"]).len(), 0);
+    }
+
+    #[test]
+    fn json_list_omits_commands_with_invisible_or_bidirectional_characters() {
+        let es = rows(&[
+            r#"{"ts":1,"cmd":"echo a\u202e b","rex_block":"b"}"#,
+            r#"{"ts":2,"cmd":"echo a\u200bb","rex_block":"b"}"#,
+            r#"{"ts":3,"cmd":"echo ok","rex_block":"b"}"#,
+        ]);
+        let a = args(&["--list", "--json"]).unwrap();
+        let kept: Vec<_> = select(&es, &a).iter().map(|e| e.cmd.clone()).collect();
+        assert_eq!(kept, ["echo ok"]);
     }
 
     #[test]

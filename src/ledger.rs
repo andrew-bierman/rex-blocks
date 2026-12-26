@@ -76,6 +76,23 @@ pub const MAX_LINE: usize = 256 * 1024;
 /// (1e11 s is the year 5138; 1e11 ms is 1973).
 const MS_THRESHOLD: f64 = 1e11;
 
+/// A character that draws as nothing or reorders the text around it (zero-width
+/// spaces, bidirectional overrides and isolates, tag characters). A command with one
+/// reads differently from what the shell gets, so it must not be vetted by eye and
+/// re-run. Joiners (U+200C, U+200D) are left out: emoji and several scripts need them.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}'
+        | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+}
+
+/// Not safe to show raw or type into a shell: a control character, or one that hides
+/// or reorders text.
+pub fn is_unsafe_char(c: char) -> bool {
+    c.is_control() || is_invisible(c)
+}
+
 /// Make captured output safe to draw: strip ANSI sequences, expand tabs and
 /// drop remaining control characters (a stray `\r` would corrupt the TUI).
 fn sanitize(s: &str) -> String {

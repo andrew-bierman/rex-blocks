@@ -517,13 +517,14 @@ fn cut_middle(s: &str, max: usize) -> String {
 }
 
 /// `s` with control characters as visible symbols: drawn raw they vanish, and
-/// `echo a⏎rm b` would read as `echo arm b`.
+/// `echo a⏎rm b` would read as `echo arm b`. Zero-width and bidirectional characters
+/// become `�` for the same reason.
 fn one_line(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             '\n' => '⏎',
             '\0'..='\x1f' => char::from_u32(0x2400 + c as u32).unwrap_or('�'),
-            c if c.is_control() => '�',
+            c if crate::ledger::is_unsafe_char(c) => '�',
             c => c,
         })
         .collect()
@@ -1021,6 +1022,15 @@ mod tests {
         assert!(render_text(&mut app, 80, 14).contains("echo a⏎rm b␛"));
         app.mode = Mode::Detail;
         assert!(render_text(&mut app, 80, 14).contains("echo a⏎rm b␛"));
+    }
+
+    #[test]
+    fn invisible_and_bidirectional_characters_are_made_visible() {
+        let shown = one_line("echo safe\u{202e} ;\u{200b}x\u{1f468}\u{200d}\u{1f469}");
+        assert!(!shown.contains(['\u{202e}', '\u{200b}']), "{shown:?}");
+        assert!(shown.contains("echo safe�"), "{shown:?}");
+        // Joiners stay: they are part of the emoji.
+        assert!(shown.contains('\u{200d}'), "{shown:?}");
     }
 
     #[test]

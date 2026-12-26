@@ -11,7 +11,7 @@ Actions (registered by the Lua side):
 
 Run one from the CLI with `rex do blocks_open -s SESSION -b BLOCK`.
 
-Sidecar flags: `rex-blocks --origin BLOCK --session SESSION [--ledger PATH] [--capture-format text|vt|html] [--wl-copy] [--rex PATH]`. `--list [--failed] [--agent] [--limit N]` prints blocks as tab-separated text and exits; control characters in the command and directory columns are escaped (`\n`, `\t`, `\u{1b}`) so each block is one row. `--list --json` prints one JSON object per line and leaves out commands that are unsafe to type (control characters, cut or redacted by the hook, or not UTF-8). `--failed`, `--agent`, `--json` and `--limit` are errors without `--list`. `--type-command=CMD` types CMD at the origin pane's prompt without Enter and exits. `REX_BLOCKS_ORIGIN`, `REX_SESSION`, `REX_BLOCKS_LEDGER` and `REX_BLOCKS_REX` are read as defaults.
+Sidecar flags: `rex-blocks --origin BLOCK --session SESSION [--ledger PATH] [--capture-format text|vt|html] [--wl-copy] [--rex PATH]`. `--list [--failed] [--agent] [--limit N]` prints blocks as tab-separated text and exits; control characters in the command and directory columns are escaped (`\n`, `\t`, `\u{1b}`) so each block is one row. `--list --json` prints one JSON object per line and leaves out commands that are unsafe to type (control characters, invisible or text-reordering characters such as U+202E, cut or redacted by the hook, or not UTF-8). `--failed`, `--agent`, `--json` and `--limit` are errors without `--list`. `--type-command=CMD` types CMD at the origin pane's prompt without Enter and exits. `REX_BLOCKS_ORIGIN`, `REX_SESSION`, `REX_BLOCKS_LEDGER` and `REX_BLOCKS_REX` are read as defaults.
 
 ### List without a split
 
