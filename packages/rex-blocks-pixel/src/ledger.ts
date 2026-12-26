@@ -429,7 +429,7 @@ export class LedgerWatcher {
     if (!target) return;
 
     try {
-      this.watcher = fs.watch(target, () => {
+      const watcher = fs.watch(target, () => {
         if (this.closed) return;
         if (this.debounceTimer) clearTimeout(this.debounceTimer);
         this.debounceTimer = setTimeout(() => {
@@ -437,6 +437,13 @@ export class LedgerWatcher {
           if (!this.closed) this.onChange();
         }, 25);
       });
+      // inotify limits or a removed directory arrive as an `error` event, which
+      // kills the process when nothing listens. The poll timer carries on.
+      watcher.on("error", () => {
+        watcher.close();
+        if (this.watcher === watcher) this.watcher = null;
+      });
+      this.watcher = watcher;
     } catch {
       // Fall back to polling if fs.watch fails on missing/transient path
     }
