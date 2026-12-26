@@ -61,6 +61,11 @@ local function default_exists(path)
   return false
 end
 
+-- An optional string argument. "" (`ledger=$UNSET`) is truthy in Lua but means not given.
+local function given(v)
+  if v ~= "" then return v end
+end
+
 -- Why a rex.exec call failed. A timeout or a silent exit leaves stderr empty.
 local function why(r, err)
   if r == nil then return tostring(err) end
@@ -280,7 +285,7 @@ function M.list_argv(opts, session, origin, args)
   -- %d: a float such as 500.0 would print as "500.0", which --limit rejects.
   local argv = { opts.binary, "--list", "--json", "--session", session, "--origin", origin,
     "--limit", string.format("%d", opts.pick_limit) }
-  local ledger = expand_home(args.ledger or opts.ledger)
+  local ledger = expand_home(given(args.ledger) or opts.ledger)
   if ledger and ledger ~= "" then argv[#argv + 1] = "--ledger"; argv[#argv + 1] = ledger end
   if args.failed then argv[#argv + 1] = "--failed" end
   if args.agent then argv[#argv + 1] = "--agent" end
@@ -359,7 +364,7 @@ function M.setup(user, plugin)
         placement = args.placement or opts.placement,
         bin = args.bin or opts.bin,
         theme = args.theme or opts.theme,
-        ledger = args.ledger or opts.ledger,
+        ledger = given(args.ledger) or opts.ledger,
       }))
       local use_pixel = false
       local pixel_bin = M.resolve_binary(o.bin or "rex-blocks-pixel", { prefix = prefix })
