@@ -10,9 +10,9 @@ set -euo pipefail
 # The Lua side and the binary must match, so an upgrade that cannot build goes back.
 build_failed() {
   if [ -n "$PREV" ] && git -C "$PLUGIN_DIR" -c advice.detachedHead=false checkout -q "$PREV"; then
-    echo "build failed; restored the previous checkout ($PREV)" >&2
+    echo "build failed or was interrupted; restored the previous checkout ($PREV)" >&2
   else
-    echo "build failed; the sidecar is not installed" >&2
+    echo "build failed or was interrupted; the sidecar is not installed" >&2
   fi
   exit 1
 }
@@ -86,6 +86,9 @@ USAGE
     echo "         see https://github.com/andrew-bierman/rex-ledger" >&2
   fi
 
+  # Ctrl+C must reach build_failed too. The build itself still gets the signal and stops;
+  # one that finished anyway installed the binary, so the new checkout is right.
+  trap : INT TERM HUP
   HOW="cd $(printf %q "$PLUGIN_DIR") && mise trust && mise install rust && mise run install"
   if [ -n "${NO_BUILD:-}" ]; then
     echo "==> NO_BUILD set; to build the sidecar run: $HOW"
@@ -101,6 +104,8 @@ USAGE
     echo "         $HOW" >&2
   fi
 
+  trap - INT TERM HUP
+
   case ":$PATH:" in
     *":$HOME/.local/bin:"*) ;;
     *) echo "warning: $HOME/.local/bin is not on PATH; add it to run rex-blocks from a shell" >&2 ;;
@@ -111,6 +116,10 @@ USAGE
     "$HOME"/*) PLUGIN_SNIPPET_DIR="\" .. os.getenv(\"HOME\") .. \"${PLUGIN_DIR#"$HOME"}" ;;
     *) PLUGIN_SNIPPET_DIR="$PLUGIN_DIR" ;;
   esac
+  # Where the hook writes, by the same rule as the hook.
+  LEDGER='~/.local/share/rex-ledger'
+  [ -z "${XDG_DATA_HOME:-}" ] || LEDGER="$XDG_DATA_HOME/rex-ledger"
+  [ -z "${REX_LEDGER_DIR:-}" ] || LEDGER="$REX_LEDGER_DIR"
   cat <<LUA
 
 Add this to $CONFIG_DIR/init.lua (this installer does not edit it):
@@ -118,7 +127,7 @@ Add this to $CONFIG_DIR/init.lua (this installer does not edit it):
 package.path = "$PLUGIN_SNIPPET_DIR/lua/?.lua;" .. package.path
 require("rex_blocks").setup{
   binary = os.getenv("HOME") .. "/.local/bin/rex-blocks",
-  ledger = "~/.local/share/rex-ledger",
+  ledger = "$LEDGER",
   bind   = "ctrl+b>B",   -- optional
 }
 LUA

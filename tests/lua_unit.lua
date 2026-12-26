@@ -320,6 +320,17 @@ eq(open_ok, false, "unknown block is an error")
 eq(open_err, "blocks_open: no pane matches block nope: gone", "unknown block error names it")
 eq(#split_calls, 0, "unknown block opens nothing")
 
+-- Rex resolves an empty name to the focused pane, so it must not be asked.
+resolve_reply = function()
+  return { results = { { status = "resolved", target = { block_id = "block:focused", session_id = "S", window_id = "W" } } } }
+end
+for _, action in ipairs({ "blocks_open", "blocks_pick" }) do
+  local empty_ok, empty_err = pcall(actions[action].run, { block_id = "B", session_id = "S" }, { block = "" })
+  eq(empty_ok, false, action .. " refuses an empty block")
+  eq(empty_err, action .. ": block is empty; pass block=ID", action .. " says the block is empty")
+end
+eq(#split_calls, 0, "an empty block opens nothing")
+
 resolve_reply = function()
   return { results = { { status = "resolved", target = { block_id = "block:far", session_id = "S2", window_id = "W" } } } }
 end

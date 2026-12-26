@@ -98,6 +98,27 @@ if outf="$(build REF=main STUB_RC=7)"; then fail "failed build exited 0"; fi
 grep -q 'restored the previous checkout' <<<"$outf" || fail "failed build not explained: $outf"
 [ "$(git -C "$C5/plugins/rex-blocks" rev-parse HEAD)" = "$(g rev-parse v0.1.0)" ] || fail "failed upgrade kept the new checkout"
 
+# Neither must an upgrade interrupted while it builds (Ctrl+C signals the whole process group).
+printf '#!%s\nkill -s "$STUB_SIGNAL" 0\nsleep 5\n' "$SB/bash" > "$SB/cargo"
+ln -s "$(command -v sleep)" "$SB/sleep"
+for sig in INT TERM HUP; do
+  set -m # the background job gets its own process group, and does not ignore INT
+  # Not through build(): its subshell would die of the signal while the installer still runs.
+  env -i HOME="$T/home" PATH="$SB" REX_CONFIG_DIR="$C5" REPO_URL="$UP" REF=main STUB_SIGNAL="$sig" \
+    "$SB/bash" "$ROOT/install.sh" > "$T/interrupted" 2>&1 &
+  wait $! && rc=0 || rc=$?
+  set +m
+  [ "$rc" -ne 0 ] || fail "$sig: interrupted build exited 0"
+  [ "$(git -C "$C5/plugins/rex-blocks" rev-parse HEAD)" = "$(g rev-parse v0.1.0)" ] ||
+    fail "$sig: interrupted upgrade kept the new checkout: $(cat "$T/interrupted")"
+done
+# The snippet names the ledger the hook writes to.
+grep -qF 'ledger = "~/.local/share/rex-ledger"' <<<"$outn" || fail "default ledger changed"
+grep -qF "ledger = \"$T/data/rex-ledger\"" <<<"$(build REF=v0.1.0 NO_BUILD=1 XDG_DATA_HOME="$T/data")" ||
+  fail "snippet ignores XDG_DATA_HOME"
+grep -qF "ledger = \"$T/led\"" <<<"$(build REF=v0.1.0 NO_BUILD=1 XDG_DATA_HOME="$T/data" REX_LEDGER_DIR="$T/led")" ||
+  fail "snippet ignores REX_LEDGER_DIR"
+
 # Piped into bash (curl | bash style), including --help.
 C3="$T/cfg3"; mkdir -p "$C3"
 HOME="$T/home" REX_CONFIG_DIR="$C3" REPO_URL="$UP" REF=main NO_BUILD=1 bash < "$ROOT/install.sh" >/dev/null 2>&1 || fail "piped install failed"

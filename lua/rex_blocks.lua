@@ -306,6 +306,8 @@ end
 function M.resolve_origin(ctx, args, action)
   local origin = args.block or ctx.block_id
   if origin == nil then error(action .. ": no origin block; pass block=ID", 0) end
+  -- Rex resolves an empty name to the focused pane, so `block=$UNSET` would act on that one.
+  if origin == "" then error(action .. ": block is empty; pass block=ID", 0) end
   -- A full block ID scopes the search to the session that holds it; other names are
   -- looked up in the caller's session. [api] target.resolve
   -- Only a full ID may be the scope: Rex would read a label there as a session's label.
