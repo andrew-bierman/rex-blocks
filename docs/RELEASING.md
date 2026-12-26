@@ -121,7 +121,12 @@ The smoke uses synthetic rows. To verify the live hook, open a fresh Bash 5 pane
 
 ## Publish
 
-Bump the version in `Cargo.toml` and `Cargo.lock` in a PR and complete the checks on this page before merging it. Merging publishes: the [release workflow](../.github/workflows/release.yml) reruns CI on the merged commit, then creates the `v<version>` tag and a GitHub release with generated notes. A version containing a hyphen becomes a prerelease. Pushes that leave the version alone release nothing. If a run fails, rerun it or merge a fix; the next push to `main` retries while the tag is missing. Pushing a matching `v*` tag by hand also publishes, after the same CI.
+Nobody edits a version number. When a merge to `main` contains a fix or a feature, and the CI and PixelGUI workflows pass on that commit, [version.yml](../.github/workflows/version.yml) tags the next version. It then starts the [release workflow](../.github/workflows/release.yml), which reruns CI on the tag and creates a GitHub release with generated notes, and the PixelGUI workflow, which uploads the macOS binary as a run artifact. `install.sh` picks up the new tag, so complete the checks on this page before merging.
+
+- A feature or a breaking change raises the minor number, and any other change that ships raises the patch. Merges with only docs, tests or CI commits release nothing. The commit subjects decide: see the [table](https://github.com/andrew-bierman/.github#versionyml).
+- The version in `Cargo.toml` and `Cargo.lock` reads `0.0.0` on branches, and the real number in the tag. A binary that reports `0.0.0` was built from a branch.
+- To choose the next number yourself, raise `start` in [version.json](../.github/version.json) in a PR.
+- If a workflow fails on `main`, rerun it and then rerun the Version job, or merge a fix: the next tag covers both merges.
 
 ## Install or recover
 

@@ -8,15 +8,10 @@ on:
       - "lua/rex_blocks.lua"
       - "tests/lua_unit.lua"
       - ".github/workflows/pixel-ui.yml"
+  # No path filter: a merge is tagged only after this passed on that commit.
+  # version.yml starts it again on the tag, to upload the binary.
   push:
     branches: [main]
-    tags: ["v*"]
-    paths:
-      - "packages/rex-blocks-pixel/**"
-      - "packages/rex-blocks-pixel-web/**"
-      - "lua/rex_blocks.lua"
-      - "tests/lua_unit.lua"
-      - ".github/workflows/pixel-ui.yml"
   workflow_dispatch:
 
 permissions:
