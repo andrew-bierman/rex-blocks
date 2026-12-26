@@ -2,6 +2,7 @@
 //! and executed by `main`, so everything here is unit-testable.
 
 use std::collections::{BTreeSet, HashSet};
+use std::ops::Range;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::{
@@ -54,6 +55,15 @@ pub struct Live {
     /// The command ran more than once (at several prompts, or by the ledger); the last
     /// one was used.
     pub repeated: bool,
+    /// How `ui` wrapped `lines`, for the width it did that at. A capture can be
+    /// 100,000 lines, too many to wrap again on every frame.
+    pub wrapped: Option<Wrapped>,
+}
+
+pub struct Wrapped {
+    pub width: usize,
+    /// One screen row each: the index into `lines`, and the bytes of that line.
+    pub rows: Vec<(usize, Range<usize>)>,
 }
 
 #[derive(Default)]
@@ -727,6 +737,7 @@ mod tests {
             entry_id,
             lines: Ok(Vec::new()),
             repeated: false,
+            wrapped: None,
         });
         assert_eq!(a.output_text(), None);
     }
@@ -821,6 +832,7 @@ mod tests {
             entry_id: "someone-else".into(),
             lines: Ok(vec!["stale".into()]),
             repeated: false,
+            wrapped: None,
         });
         assert_eq!(a.output_text(), None);
         let id = a.selected_entry().unwrap().id.clone();
@@ -870,6 +882,7 @@ mod tests {
             entry_id: id,
             lines: Err("command not found at a prompt line".into()),
             repeated: false,
+            wrapped: None,
         });
         assert!(a.detail_lines()[0].starts_with("live capture unavailable"));
     }

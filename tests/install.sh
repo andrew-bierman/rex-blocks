@@ -2,6 +2,8 @@
 # Install into a throwaway config dir and HOME with NO_BUILD=1 (never compiles Rust),
 # run twice, and assert idempotence and that init.lua is untouched.
 set -euo pipefail
+# Run from a git hook, these would point the fixture's git commands at the real repository.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BASE="${HOME}/.cache/rex-blocks/tmp"
 mkdir -p "$BASE"
@@ -118,6 +120,23 @@ grep -qF "ledger = \"$T/data/rex-ledger\"" <<<"$(build REF=v0.1.0 NO_BUILD=1 XDG
   fail "snippet ignores XDG_DATA_HOME"
 grep -qF "ledger = \"$T/led\"" <<<"$(build REF=v0.1.0 NO_BUILD=1 XDG_DATA_HOME="$T/data" REX_LEDGER_DIR="$T/led")" ||
   fail "snippet ignores REX_LEDGER_DIR"
+# A quote or backslash in a path must not end the Lua string it is printed in.
+odd='q"b\s'; lua_odd='q\"b\\s'
+outq="$(build REF=v0.1.0 NO_BUILD=1 REX_CONFIG_DIR="$T/$odd" REX_LEDGER_DIR="$T/$odd")"
+grep -qF "package.path = \"$T/$lua_odd/plugins/rex-blocks/lua/?.lua;\" .. package.path" <<<"$outq" || fail "package.path not escaped: $outq"
+grep -qF "ledger = \"$T/$lua_odd\"," <<<"$outq" || fail "ledger path not escaped: $outq"
+outq="$(build REF=v0.1.0 NO_BUILD=1 REX_CONFIG_DIR="$T/home/$odd")"
+grep -qF ".. \"/$lua_odd/plugins/rex-blocks/lua/?.lua;\"" <<<"$outq" || fail "path under HOME not escaped: $outq"
+
+# Run from a git hook, GIT_DIR names the user's repository. It must be left alone.
+git clone -q "$UP" "$T/bystander"
+was="$(git -C "$T/bystander" symbolic-ref HEAD) $(git -C "$T/bystander" rev-parse HEAD)"
+build REF=v0.1.0 NO_BUILD=1 REX_CONFIG_DIR="$T/cfg6" >/dev/null
+build REF=v0.2.0 NO_BUILD=1 REX_CONFIG_DIR="$T/cfg6" GIT_DIR="$T/bystander/.git" GIT_INDEX_FILE="$T/bystander/.git/index" >/dev/null ||
+  fail "install with GIT_DIR set failed"
+[ "$(git -C "$T/bystander" symbolic-ref HEAD) $(git -C "$T/bystander" rev-parse HEAD)" = "$was" ] || fail "GIT_DIR: another repository was checked out"
+[ -z "$(git -C "$T/bystander" status --porcelain)" ] || fail "GIT_DIR: another repository's index changed"
+[ "$(git -C "$T/cfg6/plugins/rex-blocks" rev-parse HEAD)" = "$(g rev-parse v0.2.0)" ] || fail "GIT_DIR: the plugin was not updated"
 
 # Piped into bash (curl | bash style), including --help.
 C3="$T/cfg3"; mkdir -p "$C3"

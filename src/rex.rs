@@ -44,14 +44,14 @@ fn resolve_rex_bin_with(
     }
     if let Some(dir) = rex_bin_dir.filter(|d| !d.is_empty()) {
         let candidate = Path::new(dir).join(bin);
-        if candidate.is_file() {
+        if is_executable(&candidate) {
             return candidate.to_string_lossy().into_owned();
         }
     }
     if let Some(paths) = path_env {
         for dir in std::env::split_paths(paths) {
             let candidate = dir.join(bin);
-            if candidate.is_file() {
+            if is_executable(&candidate) {
                 return candidate.to_string_lossy().into_owned();
             }
         }
@@ -69,11 +69,23 @@ fn resolve_rex_bin_with(
     fallbacks.push(Path::new("/opt/homebrew/bin").join(bin));
     fallbacks.push(Path::new("/usr/local/bin").join(bin));
     for candidate in fallbacks {
-        if candidate.is_file() {
+        if is_executable(&candidate) {
             return candidate.to_string_lossy().into_owned();
         }
     }
     bin.to_owned()
+}
+
+/// A shell skips a file it cannot execute and looks further along `PATH`; so must this.
+fn is_executable(path: &Path) -> bool {
+    let Ok(meta) = path.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    let runs = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let runs = true;
+    meta.is_file() && runs
 }
 
 /// What the origin pane is doing right now.
@@ -452,13 +464,20 @@ mod tests {
         ));
     }
 
+    fn install(path: &Path) {
+        std::fs::write(path, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .unwrap();
+    }
+
     #[test]
     fn resolves_bare_rex_under_minimal_path() {
         let dir = tempfile::tempdir().unwrap();
         let local_bin = dir.path().join(".local/bin");
         std::fs::create_dir_all(&local_bin).unwrap();
         let fake_rex = local_bin.join("rex");
-        std::fs::write(&fake_rex, "#!/bin/sh\n").unwrap();
+        install(&fake_rex);
 
         let resolved = resolve_rex_bin_with(
             "rex",
@@ -488,8 +507,8 @@ mod tests {
         std::fs::create_dir_all(&rex_bin_dir).unwrap();
         std::fs::create_dir_all(&local_bin).unwrap();
         let bundled = rex_bin_dir.join("rex");
-        std::fs::write(&bundled, "#!/bin/sh\n").unwrap();
-        std::fs::write(local_bin.join("rex"), "#!/bin/sh\n").unwrap();
+        install(&bundled);
+        install(&local_bin.join("rex"));
 
         let resolved = resolve_rex_bin_with(
             "rex",

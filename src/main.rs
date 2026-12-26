@@ -452,6 +452,7 @@ fn apply(
                 entry_id: id,
                 lines,
                 repeated,
+                wrapped: None,
             });
         }
     }

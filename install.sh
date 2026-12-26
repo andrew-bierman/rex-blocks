@@ -7,6 +7,13 @@
 # Env: REX_CONFIG_DIR (default ${XDG_CONFIG_HOME:-~/.config}/rex), REPO_URL (default the GitHub repo), REF, NO_BUILD.
 set -euo pipefail
 
+# $1 as the inside of a double-quoted Lua string.
+lua_escape() {
+  local s="$1" bs='\' q='"'
+  s="${s//"$bs"/"$bs$bs"}"
+  printf '%s' "${s//"$q"/"$bs$q"}"
+}
+
 # The Lua side and the binary must match, so an upgrade that cannot build goes back.
 build_failed() {
   if [ -n "$PREV" ] && git -C "$PLUGIN_DIR" -c advice.detachedHead=false checkout -q "$PREV"; then
@@ -39,6 +46,9 @@ USAGE
   PLUGIN_DIR="$CONFIG_DIR/plugins/rex-blocks"
 
   command -v git >/dev/null || { echo "git is required" >&2; exit 1; }
+  # Set in a git hook, these win over `git -C`: the checkout below would hit that repository.
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY \
+    GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_PREFIX
   [ "$(uname -s)" = "Linux" ] || echo "warning: rex-blocks is documented for Linux hosts only" >&2
 
   if [ -L "$PLUGIN_DIR" ]; then
@@ -113,8 +123,8 @@ USAGE
 
   # The snippet must point where this run installed, including REX_CONFIG_DIR.
   case "$PLUGIN_DIR" in
-    "$HOME"/*) PLUGIN_SNIPPET_DIR="\" .. os.getenv(\"HOME\") .. \"${PLUGIN_DIR#"$HOME"}" ;;
-    *) PLUGIN_SNIPPET_DIR="$PLUGIN_DIR" ;;
+    "$HOME"/*) PLUGIN_SNIPPET_DIR="\" .. os.getenv(\"HOME\") .. \"$(lua_escape "${PLUGIN_DIR#"$HOME"}")" ;;
+    *) PLUGIN_SNIPPET_DIR="$(lua_escape "$PLUGIN_DIR")" ;;
   esac
   # Where the hook writes, by the same rule as the hook.
   LEDGER='~/.local/share/rex-ledger'
@@ -127,7 +137,7 @@ Add this to $CONFIG_DIR/init.lua (this installer does not edit it):
 package.path = "$PLUGIN_SNIPPET_DIR/lua/?.lua;" .. package.path
 require("rex_blocks").setup{
   binary = os.getenv("HOME") .. "/.local/bin/rex-blocks",
-  ledger = "$LEDGER",
+  ledger = "$(lua_escape "$LEDGER")",
   bind   = "ctrl+b>B",   -- optional
 }
 LUA

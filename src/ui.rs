@@ -1,5 +1,6 @@
 //! Drawing. Reads state from [`App`]; owns no state of its own.
 
+use std::ops::Range;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -13,7 +14,7 @@ use ratatui::{
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::app::{App, Mode, Source};
+use crate::app::{App, Mode, Source, Wrapped};
 use crate::ledger::{Actor, Entry};
 
 pub struct View<'a> {
@@ -247,7 +248,6 @@ fn item(e: &Entry, starred: bool, now: f64, width: u16, show_preview: bool) -> L
 }
 
 fn detail(f: &mut Frame, app: &mut App, area: Rect) {
-    let lines = app.detail_lines();
     let source = app.source;
     let Some(e) = app.selected_entry().cloned() else {
         return;
@@ -286,17 +286,53 @@ fn detail(f: &mut Frame, app: &mut App, area: Rect) {
     // Wrap here and draw only the window. Letting the widget wrap would make
     // `scroll` count rows this code cannot see (the end of long lines was
     // unreachable) and its offset is a u16, which a long capture overflows.
-    let rows: Vec<&str> = lines
-        .iter()
-        .flat_map(|l| wrap_rows(l, inner.width as usize))
-        .collect();
-    let max = rows.len().saturating_sub(inner_h);
-    app.scroll = app.scroll.min(max);
-    let text: Vec<Line> = rows[app.scroll..(app.scroll + inner_h).min(rows.len())]
-        .iter()
-        .map(|r| Line::raw(*r))
-        .collect();
+    let text = detail_window(app, &e.id, inner.width as usize, inner_h);
     f.render_widget(Paragraph::new(text).block(block), area);
+}
+
+/// The rows of the open block that are on screen. Clamps `app.scroll`.
+fn detail_window(app: &mut App, id: &str, width: usize, height: usize) -> Vec<Line<'static>> {
+    if app.source == Source::Live
+        && let Some(live) = app.live.as_mut().filter(|l| l.entry_id == id)
+        && let Ok(lines) = &live.lines
+        && !lines.is_empty()
+    {
+        if live.wrapped.as_ref().is_none_or(|w| w.width != width) {
+            let rows = wrap_all(lines, width);
+            live.wrapped = Some(Wrapped { width, rows });
+        }
+        let rows = live.wrapped.as_ref().map_or(&[][..], |w| &w.rows);
+        return window(lines, rows, &mut app.scroll, height);
+    }
+    // A snippet (at most `SNIPPET_MAX`) or a one-line message.
+    let lines = app.detail_lines();
+    window(&lines, &wrap_all(&lines, width), &mut app.scroll, height)
+}
+
+fn window(
+    lines: &[String],
+    rows: &[(usize, Range<usize>)],
+    scroll: &mut usize,
+    height: usize,
+) -> Vec<Line<'static>> {
+    *scroll = (*scroll).min(rows.len().saturating_sub(height));
+    rows.iter()
+        .skip(*scroll)
+        .take(height)
+        .map(|(line, bytes)| Line::raw(lines[*line][bytes.clone()].to_owned()))
+        .collect()
+}
+
+fn wrap_all(lines: &[String], width: usize) -> Vec<(usize, Range<usize>)> {
+    let mut rows = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        let mut start = 0;
+        for row in wrap_rows(line, width) {
+            rows.push((i, start..start + row.len()));
+            start += row.len();
+        }
+    }
+    rows
 }
 
 /// Split one line into rows at most `width` terminal columns wide (hard wrap,
@@ -772,6 +808,32 @@ mod tests {
         let out = render_text(&mut app, 36, 10);
         assert!(out.contains('…'));
         assert!(out.contains("line one of output"));
+    }
+
+    #[test]
+    fn a_live_capture_is_wrapped_again_after_a_resize_or_a_new_capture() {
+        let mut app = sample_app();
+        app.mode = Mode::Detail;
+        app.source = Source::Live;
+        let id = app.selected_entry().unwrap().id.clone();
+        let live = |text: &str| {
+            Some(crate::app::Live {
+                entry_id: id.clone(),
+                lines: Ok(vec![text.to_owned(), "last".into()]),
+                repeated: false,
+                wrapped: None,
+            })
+        };
+        let line = format!("{}END", "界".repeat(30));
+        app.live = live(&line);
+        for w in [100, 36, 50, 100] {
+            // The second cell of a wide character is drawn as a space.
+            let out: String = render_text(&mut app, w, 20).replace([' ', '\n'], "");
+            assert!(out.contains(&format!("{line}last")), "{w}: {out}");
+        }
+        app.live = live("fresh");
+        let out = render_text(&mut app, 100, 20);
+        assert!(out.contains("fresh") && !out.contains("END"), "{out}");
     }
 
     #[test]
