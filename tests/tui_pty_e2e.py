@@ -74,6 +74,11 @@ class Tui:
             assert time.monotonic() < deadline, f"no {text!r} in {self.out[since:]!r}"
             self.pump()
 
+    def cpu(self):
+        """CPU seconds used so far. Needs /proc."""
+        fields = Path(f"/proc/{self.process.pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
     def key(self, keys):
         os.write(self.master, keys.encode())
 
@@ -202,25 +207,42 @@ def check_live_output_of_an_earlier_run(home):
 
 
 def check_full_list_stays_responsive(home):
+    if not Path("/proc/self/stat").exists():
+        print("SKIP full list: needs /proc", flush=True)
+        return
     ledger = home / "full.jsonl"
     ledger.write_text("".join(row(f"id{i}", f"command-{i}", 1000 + i) for i in range(20_000)))
     with Tui(home, ledger) as tui:
         tui.wait("command-19999", timeout=60)
-
-        def cpu():
-            fields = Path(f"/proc/{tui.process.pid}/stat").read_text().rsplit(")", 1)[1].split()
-            return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
-
-        if not Path("/proc/self/stat").exists():
-            print("SKIP full list: needs /proc", flush=True)
-            return
-        before, mark = cpu(), len(tui.out)
+        before, mark = tui.cpu(), len(tui.out)
         tui.key("k" * 40 + "/")
         tui.wait("type to filter", timeout=120, since=mark)
         # CPU time, not elapsed time, so a busy machine does not fail this.
-        used = cpu() - before
+        used = tui.cpu() - before
     assert used < 4, f"41 keys on a full list took {used:.1f}s of CPU"
     print("PASS list: 20,000 rows do not slow down each key", flush=True)
+
+
+def check_long_capture_stays_responsive(home):
+    if not Path("/proc/self/stat").exists():
+        print("SKIP long capture: needs /proc", flush=True)
+        return
+    ledger = home / "long.jsonl"
+    ledger.write_text(row("x", "make all"))
+    # Only changed cells are redrawn, so the last line shares no character with the others.
+    (home / "screen").write_text(
+        "$ make all\n" + "".join(f"out-{i} {'x' * 70}\n" for i in range(100_000)) + "=FINISHED=\n$ \n")
+    script = f'[ "$1" = capture ] && cat "{home}/screen"\nexit 0'
+    with Tui(home, ledger, rex_script=script) as tui:
+        tui.wait("make")
+        tui.key("\r")
+        tui.wait("out-0", timeout=60)
+        before, mark = tui.cpu(), len(tui.out)
+        tui.key("j" * 40 + "G")
+        tui.wait("=FINISHED=", timeout=120, since=mark)
+        used = tui.cpu() - before
+    assert used < 2, f"41 keys on a long capture took {used:.1f}s of CPU"
+    print("PASS live: 100,000 lines of output do not slow down each key", flush=True)
 
 
 def check_late_row_beside_a_large_file(home):
@@ -283,6 +305,7 @@ def main():
         check_copy_live_output(home)
         check_live_output_of_an_earlier_run(home)
         check_full_list_stays_responsive(home)
+        check_long_capture_stays_responsive(home)
         check_late_row_beside_a_large_file(home)
         check_permissions(home)
 

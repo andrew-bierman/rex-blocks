@@ -145,3 +145,21 @@ fn list_prints_its_rows_when_stderr_is_closed() {
     assert!(out.status.success(), "{:?}", out.status);
     assert!(String::from_utf8_lossy(&out.stdout).contains("echo hi"));
 }
+
+#[test]
+fn a_rex_that_cannot_be_executed_does_not_hide_the_next_one_on_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let (early, late) = (dir.path().join("early"), dir.path().join("late"));
+    fs::create_dir(&early).unwrap();
+    fs::create_dir(&late).unwrap();
+    fs::write(early.join("rex"), "not a program").unwrap();
+    fs::set_permissions(early.join("rex"), fs::Permissions::from_mode(0o644)).unwrap();
+    fake_rex(&late, "echo reached >&2; exit 1");
+    let path = format!("{}:{}:/usr/bin:/bin", early.display(), late.display());
+    let out = sidecar(dir.path())
+        .arg("--type-command=x")
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(stderr(&out).contains("reached"), "{}", stderr(&out));
+}
