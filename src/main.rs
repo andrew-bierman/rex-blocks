@@ -244,7 +244,7 @@ fn write_list(out: &mut impl Write, shown: &[&Entry], json: bool) -> io::Result<
 fn tsv_field(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if c.is_control() {
+        if ledger::is_unsafe_char(c) {
             out.extend(c.escape_default());
         } else {
             out.push(c);
@@ -585,6 +585,18 @@ mod tests {
         write_list(&mut json, &es.iter().collect::<Vec<_>>(), true).unwrap();
         let v: serde_json::Value = serde_json::from_slice(&json).unwrap();
         assert_eq!(v["cwd"], "/w\nx");
+    }
+
+    #[test]
+    fn tsv_list_escapes_invisible_and_bidirectional_characters() {
+        let es =
+            rows(&[r#"{"ts":1,"cmd":"echo a\u202eb\u200bc","cwd":"/a\u2066b","rex_block":"b"}"#]);
+        let mut out = Vec::new();
+        write_list(&mut out, &es.iter().collect::<Vec<_>>(), false).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        let bad = |c: char| c != '\t' && c != '\n' && ledger::is_unsafe_char(c);
+        assert!(!text.chars().any(bad), "{text:?}");
+        assert!(text.contains("\\u{202e}"), "{text:?}");
     }
 
     #[test]
