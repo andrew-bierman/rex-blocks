@@ -260,6 +260,19 @@ def check_late_row_beside_a_large_file(home):
     print("PASS tail: a late row in yesterday's file appears beside a large file for today", flush=True)
 
 
+def check_completed_row(home):
+    ledger = home / "running.jsonl"
+    running = {"id": "k1", "ts": time.time(), "cmd": "slowbuild", "rex_block": "b"}
+    ledger.write_text(json.dumps(running) + "\n")
+    with Tui(home, ledger) as tui:
+        tui.wait("slowbuild")
+        assert "✗".encode() not in tui.out
+        with ledger.open("a") as out:
+            out.write(json.dumps({**running, "end": running["ts"] + 2, "exit": 7}) + "\n")
+        tui.wait("✗7")
+    print("PASS tail: a running command is updated when its completed row arrives", flush=True)
+
+
 def check_permissions(home):
     if os.geteuid() == 0:
         print("SKIP permissions: running as root", flush=True)
@@ -307,6 +320,7 @@ def main():
         check_full_list_stays_responsive(home)
         check_long_capture_stays_responsive(home)
         check_late_row_beside_a_large_file(home)
+        check_completed_row(home)
         check_permissions(home)
 
 

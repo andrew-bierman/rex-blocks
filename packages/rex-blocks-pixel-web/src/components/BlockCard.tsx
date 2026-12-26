@@ -9,7 +9,7 @@ import {
   FolderIcon,
   UserIcon,
 } from "lucide-react";
-import { formatDuration, formatTimestamp } from "../blocks-state";
+import { formatDuration, formatTimestamp, visibleText } from "../blocks-state";
 import { cn } from "../lib/utils";
 import type { BlockEntry } from "../types";
 
@@ -115,7 +115,7 @@ export const BlockCard = memo(function BlockCard({ block, expanded, onToggle }: 
               )}
             </span>
             <code className="font-mono text-[12px] @[420px]:text-[12.5px] font-medium text-foreground truncate min-w-0">
-              {block.cmd}
+              {visibleText(block.cmd)}
             </code>
           </div>
 
@@ -131,11 +131,11 @@ export const BlockCard = memo(function BlockCard({ block, expanded, onToggle }: 
 
             {block.cwd && (
               <span
-                title={block.cwd}
+                title={visibleText(block.cwd)}
                 className="inline-flex items-center gap-1 rounded-[4px] border border-hairline bg-canvas px-1.5 py-0.5 min-w-0 max-w-full @[420px]:max-w-[240px] truncate font-mono"
               >
                 <FolderIcon className="size-2.5 shrink-0 opacity-75" />
-                <span className="min-w-0 truncate">{block.cwd}</span>
+                <span className="min-w-0 truncate">{visibleText(block.cwd)}</span>
               </span>
             )}
 

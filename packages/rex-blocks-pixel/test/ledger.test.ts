@@ -164,6 +164,13 @@ describe("ledger reader", () => {
     });
   });
 
+  test("orders one file by time: a nested shell's own row is written last", () => {
+    withLedger((commands, ids) => {
+      fs.writeFileSync(path.join(commands, "2026-12-24.jsonl"), row("inner", 1001) + row("bash", 1000));
+      expect(ids()).toEqual(["bash", "inner"]);
+    });
+  });
+
   test("a cut between two lines keeps the second", () => {
     withLedger((commands, ids) => {
       const size = 64 * 1024;
@@ -190,6 +197,13 @@ describe("ledger reader", () => {
       expect(ledgerFingerprint(path.dirname(commands))).not.toBe(before);
       expect(ids()).toEqual(["readable", "locked"]);
     });
+  });
+
+  test("snippets show hidden and reordering characters, as in the TUI", () => {
+    const text = (s: string) => stripAnsiAndControl(s).text;
+    expect(text("a\u202eb\u200bc\u3164d\u{e0100}e")).toBe("a\ufffdb\ufffdc\ufffdd\ufffde");
+    expect(text("a\u0085\u009bb")).toBe("ab");
+    expect(text("\u{1f468}\u200d\u{1f4bb} \u26a0\ufe0f")).toBe("\u{1f468}\u200d\u{1f4bb} \u26a0\ufe0f");
   });
 
   test("strips the escape sequences real programs print", () => {

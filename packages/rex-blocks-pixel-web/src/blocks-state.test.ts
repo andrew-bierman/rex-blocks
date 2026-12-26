@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { filterBlocks, formatDuration, formatTimestamp, isFailedBlock, resolveAuthToken } from "./blocks-state";
-import type { BlockEntry } from "./types";
+import {
+  filterBlocks,
+  formatDuration,
+  formatTimestamp,
+  isFailedBlock,
+  resolveAuthToken,
+  visibleText,
+  watchBlocks,
+  type BlocksTransport,
+} from "./blocks-state";
+import type { BlockEntry, BlocksSnapshot } from "./types";
 
 const SAMPLE_BLOCKS: BlockEntry[] = [
   {
@@ -92,5 +101,78 @@ describe("blocks-state", () => {
   test("resolveAuthToken extracts token from search query", () => {
     expect(resolveAuthToken("?token=abc123")).toBe("abc123");
     expect(resolveAuthToken("")).toBeNull();
+  });
+});
+
+describe("visibleText", () => {
+  test("shows what a command would otherwise hide", () => {
+    expect(visibleText("echo a\nrm b\tc")).toBe("echo a⏎rm b␉c");
+    expect(visibleText("a\u202eb\u200bc\u3164d\u009be")).toBe("a\ufffdb\ufffdc\ufffdd\ufffde");
+    expect(visibleText("echo \u{1f468}\u200d\u{1f4bb} \u26a0\ufe0f")).toBe("echo \u{1f468}\u200d\u{1f4bb} \u26a0\ufe0f");
+  });
+});
+
+describe("watchBlocks", () => {
+  const snap = (skipped: number): BlocksSnapshot => ({
+    session: "s",
+    origin: "b",
+    blocks: [],
+    skipped,
+    olderHistoryNotLoaded: false,
+  });
+
+  function start() {
+    let answer!: (r: Response) => void;
+    let fail!: (e: Error) => void;
+    const stream = { onmessage: null, closed: false, close() { this.closed = true; } } as {
+      onmessage: ((ev: { data: string }) => void) | null;
+      closed: boolean;
+      close(): void;
+    };
+    const transport: BlocksTransport = {
+      fetch: () => new Promise((resolve, reject) => { answer = resolve; fail = reject; }),
+      openEvents: () => stream,
+    };
+    const seen: number[] = [];
+    const errors: string[] = [];
+    const stop = watchBlocks(null, (s) => seen.push(s.skipped), (e) => errors.push(e), transport);
+    return { answer, fail, stream, seen, errors, stop };
+  }
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  test("a slow first load does not replace a newer event", async () => {
+    const w = start();
+    w.stream.onmessage?.({ data: JSON.stringify(snap(2)) });
+    w.answer(Response.json(snap(1)));
+    await settle();
+    expect(w.seen).toEqual([2]);
+  });
+
+  test("a failed first load is no error once events arrive", async () => {
+    const w = start();
+    w.stream.onmessage?.({ data: JSON.stringify(snap(2)) });
+    w.fail(new Error("reset"));
+    await settle();
+    expect(w.errors).toEqual([]);
+  });
+
+  test("uses the first load, reports its failure, and stops", async () => {
+    const ok = start();
+    ok.answer(Response.json(snap(1)));
+    await settle();
+    expect(ok.seen).toEqual([1]);
+
+    const bad = start();
+    bad.answer(new Response("", { status: 401 }));
+    await settle();
+    expect(bad.errors).toEqual(["Failed to load blocks (401)"]);
+
+    const stopped = start();
+    stopped.stop();
+    stopped.answer(Response.json(snap(1)));
+    stopped.stream.onmessage?.({ data: JSON.stringify(snap(2)) });
+    await settle();
+    expect(stopped.seen).toEqual([]);
+    expect(stopped.stream.closed).toBe(true);
   });
 });

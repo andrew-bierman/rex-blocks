@@ -163,3 +163,46 @@ fn a_rex_that_cannot_be_executed_does_not_hide_the_next_one_on_path() {
         .unwrap();
     assert!(stderr(&out).contains("reached"), "{}", stderr(&out));
 }
+
+fn listed(rows: &str, extra: &[&str]) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("l.jsonl");
+    fs::write(&ledger, rows).unwrap();
+    let out = sidecar(dir.path())
+        .arg("--list")
+        .arg("--ledger")
+        .arg(&ledger)
+        .args(extra)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = String::from_utf8(out.stdout).unwrap();
+    text.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn list_is_in_time_order_when_a_nested_shell_ends() {
+    // The hook writes a row when its command ends, so the `bash` that ran the
+    // others comes last in the file although it started first.
+    let rows = r#"{"v":1,"id":"h.2.2","ts":1795500002000,"dur_ms":5,"exit":0,"cmd":"echo inner","block":"b","session":"s"}
+{"v":1,"id":"h.1.1","ts":1795500001000,"dur_ms":9000,"exit":0,"cmd":"bash","block":"b","session":"s"}
+"#;
+    let all = listed(rows, &[]);
+    assert!(
+        all[0].ends_with("bash") && all[1].ends_with("echo inner"),
+        "{all:?}"
+    );
+    let newest = listed(rows, &["--limit", "1"]);
+    assert!(
+        newest.len() == 1 && newest[0].ends_with("echo inner"),
+        "{newest:?}"
+    );
+}
+
+#[test]
+fn list_shows_a_completed_command_once() {
+    let rows = r#"{"id":"k1","ts":10,"cmd":"sleep 9","rex_block":"b"}
+{"id":"k1","ts":10,"end":19,"exit":3,"cmd":"sleep 9","rex_block":"b"}
+"#;
+    assert_eq!(listed(rows, &[]), ["3\t9.0s\tunknown\t-\tsleep 9"]);
+}

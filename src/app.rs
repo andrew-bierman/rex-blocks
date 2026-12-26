@@ -1,7 +1,7 @@
 //! UI state and key handling. Pure: side effects are returned as [`Effect`]s
 //! and executed by `main`, so everything here is unit-testable.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -244,7 +244,8 @@ impl App {
         }
     }
 
-    /// Add new entries (ignoring ids already shown). Follows the newest block
+    /// Add new entries. One with an id already shown replaces that entry: it is the same
+    /// row read again, or the completed row of a command that was running. Follows the newest block
     /// when the selection was already on it, but only while browsing the list:
     /// an open detail view or re-run prompt stays on the entry it was opened for.
     pub fn push(&mut self, new: Vec<Entry>) {
@@ -255,9 +256,22 @@ impl App {
         let following = matches!(self.mode, Mode::List | Mode::Search)
             && (vis.is_empty() || self.selected + 1 >= vis.len());
         self.keep_selection(|a| {
+            // Where each id is; built only when one repeats, which is rare.
+            let mut at: Option<HashMap<String, usize>> = None;
             for e in new {
                 if a.ids.insert(e.id.clone()) {
+                    if let Some(at) = &mut at {
+                        at.insert(e.id.clone(), a.entries.len());
+                    }
                     a.entries.push(e);
+                    continue;
+                }
+                let at = at.get_or_insert_with(|| {
+                    let ids = a.entries.iter().enumerate();
+                    ids.map(|(i, e)| (e.id.clone(), i)).collect()
+                });
+                if let Some(&i) = at.get(&e.id) {
+                    a.entries[i] = e;
                 }
             }
             // The list is oldest first. A row can arrive out of order: a shell still
@@ -805,6 +819,28 @@ mod tests {
         let again = a.entries.clone();
         a.push(again);
         assert_eq!(a.entries.len(), 7);
+    }
+
+    #[test]
+    fn a_later_row_with_the_same_id_completes_the_entry() {
+        let row = |l: &str| parse_line(l).unwrap();
+        let running = r#"{"id":"k1","ts":1,"cmd":"make","rex_block":"b"}"#;
+        let done = r#"{"id":"k1","ts":1,"end":3,"exit":2,"cmd":"make","rex_block":"b"}"#;
+        let other = r#"{"id":"k2","ts":2,"exit":0,"cmd":"ls","rex_block":"b"}"#;
+        for batches in [
+            vec![vec![running, other], vec![done]],
+            vec![vec![running, other, done]],
+        ] {
+            let mut a = App::new(BTreeSet::new());
+            for batch in batches {
+                a.push(batch.into_iter().map(row).collect());
+            }
+            assert_eq!(cmds(&mut a), ["make", "ls"]);
+            assert_eq!(a.entries[0].exit, Some(2), "still shown as running");
+            assert_eq!(a.selected_entry().unwrap().cmd, "ls");
+            a.handle_key(key('f'));
+            assert_eq!(cmds(&mut a), ["make"]);
+        }
     }
 
     #[test]

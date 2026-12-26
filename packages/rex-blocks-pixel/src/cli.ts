@@ -75,7 +75,8 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
       origin = argv[++i];
     } else if (arg === "--ledger") {
       if (i + 1 >= argv.length) throw new Error("--ledger requires a path.");
-      ledger = argv[++i];
+      // Empty (`--ledger "$UNSET"`) means not given; resolved as a path it is the current directory.
+      ledger = argv[++i] || undefined;
     } else if (arg === "--transparent") {
       transparent = true;
     } else if (arg === "--theme") {
