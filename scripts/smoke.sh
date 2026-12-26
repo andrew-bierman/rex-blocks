@@ -57,7 +57,10 @@ exec "$BIN" --wl-copy "\$@"
 EOF
 chmod +x "$WRAPPER"
 
-NEW=$(rex session new polish-rex-blocks --json --keep-open)
+# A plain bash with a `$ ` prompt, like tests/e2e_rex.py. The server's default shell is the
+# user's own, and a themed prompt makes re-run refuse (it must read back an empty prompt).
+NEW=$(rex session new polish-rex-blocks --json --keep-open --shell=none -- \
+  /usr/bin/env PS1='$ ' /bin/bash --norc --noprofile)
 S=$(python3 -c 'import sys,json;print(json.load(sys.stdin)["session_id"])' <<<"$NEW")
 O=$(python3 -c 'import sys,json;print(json.load(sys.stdin)["initial_windows"][0]["block_ids"][0])' <<<"$NEW")
 
@@ -84,6 +87,15 @@ wait_screen() {
   done
   return 1
 }
+# Like wait_screen, for the origin pane: a re-run takes several rex calls, so a fixed sleep
+# fails on a busy machine. Extra grep flags go before the pattern.
+wait_origin() {
+  for _ in $(seq 1 40); do
+    if rex capture -s "$S" -b "$O" --trim | grep -q "$@"; then return 0; fi
+    sleep 0.25
+  done
+  return 1
+}
 # Single characters are typed literally (so Y stays Y); names are sent as key presses.
 key() {
   if [ "${#1}" -eq 1 ]; then rex send -s "$S" -b "$X" "$1"
@@ -101,7 +113,7 @@ wait_screen "echo appended-live" || fail "live tail did not pick up an appended 
 key G; key k; key Enter; wait_screen "live capture (heuristic" || fail "no live capture for entry without snippet"
 key Escape; key f; wait_screen "make test" || fail "failed filter"; key f
 key G; key r; wait_screen "Re-run" || fail "no confirm prompt"; key y
-sleep 1; rex capture -s "$S" -b "$O" --trim | grep -q "appended-live" || fail "re-run did not reach origin pane"
+wait_origin "appended-live" || fail "re-run did not reach origin pane"
 # Re-run must not merge with text already typed at the prompt (regression: it once
 # executed "echo PARTIAL echo RERUN-CMD"). Type partial input, then re-run and
 # check the exact command that ran.
@@ -115,9 +127,9 @@ wait_screen "echo rerun-exact" || fail "new entry not listed"
 rex send -s "$S" -b "$O" 'echo PARTIAL '
 key G
 key r; wait_screen "CURRENT directory" || fail "confirm prompt does not mention the directory"
-key y; sleep 2.5
+key y
+wait_origin -x 'rerun-exact' || fail "re-run with partial input did not run the exact command"
 OUT=$(rex capture -s "$S" -b "$O" --trim)
-grep -qx 'rerun-exact' <<<"$OUT" || fail "re-run with partial input did not run the exact command"
 grep -q 'PARTIAL' <<<"$OUT" && fail "partial input leaked into the re-run command"
 
 # Busy refusal: a foreground program owns the pane, so re-run must refuse.

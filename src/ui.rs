@@ -435,7 +435,7 @@ fn confirm_rows(app: &App, width: usize, height: usize) -> Vec<String> {
     let (cmd, cwd) = app
         .pending_rerun
         .clone()
-        .map(|(cmd, cwd)| (cmd, cwd.unwrap_or_else(|| "unknown".into())))
+        .map(|(cmd, cwd)| (cmd, one_line(&cwd.unwrap_or_else(|| "unknown".into()))))
         .unwrap_or_default();
     let fit = |pre: &str, post: &str, cols: usize| {
         let room = cols.saturating_sub(Span::raw(format!("{pre}{post}")).width());
@@ -597,6 +597,18 @@ mod tests {
         assert_eq!(fmt_age(86400.0), "1d ago");
         assert_eq!(fmt_age(30.0), "30s ago");
         assert_eq!(fmt_age(7300.0), "2h ago");
+    }
+
+    #[test]
+    fn the_confirm_prompt_shows_a_recorded_directory_without_hidden_or_reordering_text() {
+        let mut app = App::new(Default::default());
+        app.pending_rerun = Some(("ls".into(), Some("/tmp/a\u{202e}b\u{200b}c\nd".into())));
+        let text = confirm_rows(&app, 200, usize::MAX).join(" | ");
+        assert!(!text.chars().any(crate::ledger::is_unsafe_char), "{text:?}");
+        assert!(
+            text.contains("/tmp/a\u{fffd}b\u{fffd}c\u{23ce}d"),
+            "{text:?}"
+        );
     }
 
     #[test]
