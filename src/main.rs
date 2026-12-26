@@ -162,11 +162,11 @@ fn for_origin(entries: Vec<Entry>, origin: &str, session: &str) -> Vec<Entry> {
 
 fn list(args: &Args, ledger: &Path) -> Result<()> {
     let mut l = Ledger::new(ledger);
-    let entries = for_origin(
+    let entries = ledger::settle(for_origin(
         l.poll().context("read ledger")?,
         &args.origin,
         &args.session,
-    );
+    ));
     if l.stats().total() > 0 {
         warn(format_args!(
             "skipped {} unreadable ledger lines",

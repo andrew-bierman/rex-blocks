@@ -4,7 +4,7 @@
 //! Everything the rest of the program knows about ledger lines goes through
 //! [`parse_line_ex`]. Changing the on-disk format means changing only this file.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::PathBuf;
@@ -77,14 +77,17 @@ pub const MAX_LINE: usize = 256 * 1024;
 const MS_THRESHOLD: f64 = 1e11;
 
 /// A character that draws as nothing or reorders the text around it (zero-width
-/// spaces, bidirectional overrides and isolates, tag characters). A command with one
-/// reads differently from what the shell gets, so it must not be vetted by eye and
-/// re-run. Joiners (U+200C, U+200D) are left out: emoji and several scripts need them.
+/// spaces, bidirectional overrides and isolates, line separators, Hangul fillers, tag
+/// characters and the supplementary variation selectors). A command with one reads
+/// differently from what the shell gets, so it must not be vetted by eye and re-run.
+/// Joiners (U+200C, U+200D) and the variation selectors up to U+FE0F are left out: emoji
+/// and several scripts need them. The pixel packages have the same list.
 fn is_invisible(c: char) -> bool {
     matches!(c,
-        '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}'
-        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}'
-        | '\u{feff}' | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
+        '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+        | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+        | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}' | '\u{ffa0}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
 }
 
 /// Not safe to show raw or type into a shell: a control character, or one that hides
@@ -306,6 +309,24 @@ const INITIAL_FILES: usize = 3;
 const CHUNK: u64 = 1024 * 1024;
 /// Bytes remembered before the read offset to notice an in-place rewrite.
 const ANCHOR: usize = 64;
+
+/// One entry per id (the last row wins: it completes the earlier one), oldest start first.
+/// File order is not enough: the hook writes a row when its command ends, so a nested
+/// `bash` comes after everything that was run inside it.
+pub fn settle(entries: Vec<Entry>) -> Vec<Entry> {
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<Entry> = Vec::with_capacity(entries.len());
+    for e in entries {
+        if let Some(&i) = at.get(&e.id) {
+            out[i] = e;
+        } else {
+            at.insert(e.id.clone(), out.len());
+            out.push(e);
+        }
+    }
+    out.sort_by(|a, b| a.ts.total_cmp(&b.ts));
+    out
+}
 
 /// Offset-tracking tail reader for one file.
 ///
@@ -707,6 +728,20 @@ mod tests {
             "invisible text reached the screen: {s:?}"
         );
         assert!(s.contains('\u{200d}'), "joiners are kept for emoji: {s:?}");
+    }
+
+    #[test]
+    fn characters_that_draw_as_nothing_are_unsafe() {
+        // Hangul fillers, a grapheme joiner, line separators, a variation selector that
+        // can carry hidden data, and an unassigned character of the tag block.
+        for c in "\u{3164}\u{ffa0}\u{115f}\u{1160}\u{34f}\u{2028}\u{2029}\u{17b4}\u{e0100}\u{e01ef}\u{e0fff}".chars()
+        {
+            assert!(is_unsafe_char(c), "U+{:04X}", c as u32);
+        }
+        // Emoji presentation, joiners and ordinary Hangul stay usable.
+        for c in "\u{fe0f}\u{200d}\u{200c}\u{d55c}\u{1100}".chars() {
+            assert!(!is_unsafe_char(c), "U+{:04X}", c as u32);
+        }
     }
 
     #[test]

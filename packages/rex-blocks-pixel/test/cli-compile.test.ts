@@ -103,6 +103,9 @@ describe("compiled dist/rex-blocks-pixel binary", () => {
     expect(serveArgs.command).toBe("serve");
     expect(serveArgs.theme).toBe("nord");
 
+    // `--ledger "$UNSET"` means the default ledger, not the current directory.
+    expect(parseCliArgs(["serve", "--session", "S", "--origin", "B", "--ledger", ""]).ledger).toBeUndefined();
+
     expect(() => parseCliArgs(["open", "--session", "S", "--origin", "B", "--theme"])).toThrow(
       "--theme requires a theme name.",
     );

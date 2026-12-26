@@ -1,4 +1,4 @@
-import type { BlockEntry, FilterMode } from "./types";
+import type { BlockEntry, BlocksSnapshot, FilterMode } from "./types";
 
 export function resolveAuthToken(search: string = typeof window !== "undefined" ? window.location.search : ""): string | null {
   if (!search) return null;
@@ -59,4 +59,89 @@ export function filterBlocks(
   }
 
   return filtered;
+}
+
+// Characters that draw as nothing or reorder text. Same list as `is_invisible` in src/ledger.rs.
+const INVISIBLE =
+  /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e0fff}]/gu;
+
+/**
+ * One line of text with nothing hidden, as `one_line` in src/ui.rs: HTML would show
+ * `echo a\nrm b` as `echo a rm b`, and U+202E would reorder what follows it.
+ */
+export function visibleText(text: string): string {
+  return text
+    .replace(/\n/g, "⏎")
+    .replace(/[\x00-\x1f]/g, (c) => String.fromCharCode(0x2400 + c.charCodeAt(0)))
+    .replace(/[\x7f-\x9f]/g, "\ufffd")
+    .replace(INVISIBLE, "\ufffd");
+}
+
+export interface BlocksTransport {
+  fetch(url: string, init: { headers: Record<string, string> }): Promise<Response>;
+  openEvents(url: string): {
+    onmessage: ((ev: { data: string }) => void) | null;
+    close(): void;
+  };
+}
+
+const browserTransport: BlocksTransport = {
+  fetch: (url, init) => fetch(url, init),
+  openEvents: (url) => {
+    // Reconnects by itself after an error.
+    const source = new EventSource(url);
+    const stream: ReturnType<BlocksTransport["openEvents"]> = {
+      onmessage: null,
+      close: () => source.close(),
+    };
+    source.onmessage = (ev) => stream.onmessage?.(ev);
+    return stream;
+  },
+};
+
+/** Load the snapshot, then follow the event stream. Returns the function that stops both. */
+export function watchBlocks(
+  token: string | null,
+  onSnapshot: (snapshot: BlocksSnapshot) => void,
+  onError: (message: string) => void,
+  transport: BlocksTransport = browserTransport,
+): () => void {
+  const headers: Record<string, string> = { "X-Rex-Panel": "1" };
+  if (token) headers["X-Rex-Token"] = token;
+  let closed = false;
+  // The first load can finish after an event and be older. The stream sends every later change.
+  let live = false;
+
+  transport
+    .fetch("/api/blocks", { headers })
+    .then(async (res) => {
+      if (!res.ok) throw new Error(`Failed to load blocks (${res.status})`);
+      return (await res.json()) as BlocksSnapshot;
+    })
+    .then((data) => {
+      if (!closed && !live) onSnapshot(data);
+    })
+    .catch((err) => {
+      if (!closed && !live) onError(err instanceof Error ? err.message : String(err));
+    });
+
+  const events = transport.openEvents(
+    token ? `/api/events?token=${encodeURIComponent(token)}` : "/api/events",
+  );
+  events.onmessage = (ev) => {
+    if (closed) return;
+    let next: BlocksSnapshot;
+    try {
+      next = JSON.parse(ev.data) as BlocksSnapshot;
+    } catch {
+      return; // ignore malformed event frames
+    }
+    live = true;
+    onSnapshot(next);
+  };
+
+  return () => {
+    closed = true;
+    events.close();
+  };
 }

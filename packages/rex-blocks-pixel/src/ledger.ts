@@ -47,6 +47,10 @@ export function defaultLedgerDir(): string {
   return path.join(dataHome, "rex-ledger");
 }
 
+// Characters that draw as nothing or reorder text. Same list as `is_invisible` in src/ledger.rs.
+const INVISIBLE =
+  /[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff9-\ufffb\u{e0000}-\u{e0fff}]/gu;
+
 export function stripAnsiAndControl(input: string): { text: string; truncated: boolean } {
   // Strip string sequences (OSC, DCS, SOS, PM, APC), then CSI, then the remaining
   // ESC sequences, such as the `ESC ( B` that `tput sgr0` prints
@@ -58,10 +62,12 @@ export function stripAnsiAndControl(input: string): { text: string; truncated: b
   let clean = "";
   for (let i = 0; i < noAnsi.length; i += 1) {
     const code = noAnsi.charCodeAt(i);
-    if (code === 0x09 || code === 0x0a || (code >= 0x20 && code !== 0x7f)) {
+    if (code === 0x09 || code === 0x0a || (code >= 0x20 && !(code >= 0x7f && code <= 0x9f))) {
       clean += noAnsi[i];
     }
   }
+
+  clean = clean.replace(INVISIBLE, "\ufffd");
 
   const buf = Buffer.from(clean, "utf8");
   if (buf.byteLength <= MAX_SNIPPET_BYTES) {
@@ -376,8 +382,9 @@ export function readLedgerSnapshot(
   }
 
   let blocks = Array.from(byId.values());
-  // The hook names a file by each shell's local date, so files can overlap in time.
-  if (chunks.length > 1) blocks.sort((a, b) => a.ts - b.ts);
+  // The hook writes a row when its command ends, so a nested `bash` comes after everything
+  // run inside it. It names a file by each shell's local date, so files overlap too.
+  blocks.sort((a, b) => a.ts - b.ts);
   if (blocks.length > MAX_ENTRIES) {
     olderHistoryNotLoaded = true;
     blocks = blocks.slice(blocks.length - MAX_ENTRIES);

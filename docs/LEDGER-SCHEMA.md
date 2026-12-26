@@ -103,7 +103,10 @@ optional `snippet`. Kept for older data and as a convenient fixture format.
   deduplicated by `id`. A rewrite that keeps those 64 bytes identical is not detected.
 - On first read, only the newest 8 MiB (and 3 day files) are loaded. The app keeps at most
   20,000 entries in memory, dropping the oldest (`(older history not loaded)`).
-- Order is file order; the writer is expected to append chronologically.
+- Order is by start time (`ts`), not file order: the hook writes a row when its command ends,
+  so a nested `bash` is written after everything run inside it.
+- A later row with the same `id` replaces the earlier one, so a writer may append a row without
+  `end` when a command starts and the complete row when it ends.
 
 ## Versioning
 

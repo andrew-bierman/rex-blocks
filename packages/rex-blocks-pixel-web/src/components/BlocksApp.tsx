@@ -6,7 +6,7 @@ import {
   TerminalSquareIcon,
   XIcon,
 } from "lucide-react";
-import { filterBlocks, resolveAuthToken } from "../blocks-state";
+import { filterBlocks, resolveAuthToken, watchBlocks } from "../blocks-state";
 import { applyTheme, parseThemeParams } from "../lib/theme";
 import { cn } from "../lib/utils";
 import type { BlocksSnapshot, FilterMode } from "../types";
@@ -51,50 +51,14 @@ export function BlocksApp() {
   const [limit, setLimit] = useState(PAGE);
 
   useEffect(() => {
-    const token = resolveAuthToken();
-    const headers: Record<string, string> = { "X-Rex-Panel": "1" };
-    if (token) headers["X-Rex-Token"] = token;
-
-    let closed = false;
-
-    fetch("/api/blocks", { headers })
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`Failed to load blocks (${res.status})`);
-        return (await res.json()) as BlocksSnapshot;
-      })
-      .then((data) => {
-        if (!closed) {
-          setSnapshot(data);
-          setError(null);
-        }
-      })
-      .catch((err) => {
-        if (!closed) {
-          setError(err instanceof Error ? err.message : String(err));
-        }
-      });
-
-    const sseUrl = token ? `/api/events?token=${encodeURIComponent(token)}` : "/api/events";
-    const es = new EventSource(sseUrl);
-    es.onmessage = (ev) => {
-      try {
-        const next = JSON.parse(ev.data) as BlocksSnapshot;
-        if (!closed) {
-          setSnapshot(next);
-          setError(null);
-        }
-      } catch {
-        // ignore malformed event frames
-      }
-    };
-    es.onerror = () => {
-      // EventSource automatically reconnects
-    };
-
-    return () => {
-      closed = true;
-      es.close();
-    };
+    return watchBlocks(
+      resolveAuthToken(),
+      (next) => {
+        setSnapshot(next);
+        setError(null);
+      },
+      setError,
+    );
   }, []);
 
   const visibleBlocks = useMemo(() => {
