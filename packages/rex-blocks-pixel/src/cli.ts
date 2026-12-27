@@ -65,25 +65,29 @@ export function parseCliArgs(argv: string[]): ParsedArgs {
   let theme: string | undefined;
   let port = 0;
 
+  // A following option is not a value: `--session --transparent` would otherwise
+  // name the session "--transparent" and drop the flag without a word.
+  const missing = (i: number) => i + 1 >= argv.length || argv[i + 1].startsWith("--");
+
   for (let i = 1; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--session") {
-      if (i + 1 >= argv.length) throw new Error("--session requires a value.");
+      if (missing(i)) throw new Error("--session requires a value.");
       session = argv[++i];
     } else if (arg === "--origin") {
-      if (i + 1 >= argv.length) throw new Error("--origin requires a value.");
+      if (missing(i)) throw new Error("--origin requires a value.");
       origin = argv[++i];
     } else if (arg === "--ledger") {
-      if (i + 1 >= argv.length) throw new Error("--ledger requires a path.");
+      if (missing(i)) throw new Error("--ledger requires a path.");
       // Empty (`--ledger "$UNSET"`) means not given; resolved as a path it is the current directory.
       ledger = argv[++i] || undefined;
     } else if (arg === "--transparent") {
       transparent = true;
     } else if (arg === "--theme") {
-      if (i + 1 >= argv.length) throw new Error("--theme requires a theme name.");
+      if (missing(i)) throw new Error("--theme requires a theme name.");
       theme = argv[++i];
     } else if (arg === "--port") {
-      if (i + 1 >= argv.length) throw new Error("--port requires a port number.");
+      if (missing(i)) throw new Error("--port requires a port number.");
       const raw = argv[++i];
       // Number() would take "", " ", "1e3" and "0x10".
       const parsed = /^\d{1,5}$/.test(raw) ? Number(raw) : NaN;

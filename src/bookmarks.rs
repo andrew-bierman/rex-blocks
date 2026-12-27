@@ -31,9 +31,13 @@ pub fn save(path: &Path, ids: &BTreeSet<String>) -> Result<()> {
     // Per-process temp name: two sidecars saving at once must not interleave
     // their writes in one temp file.
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&tmp, serde_json::to_string_pretty(ids)?)?;
-    fs::rename(tmp, path)?;
-    Ok(())
+    let result =
+        fs::write(&tmp, serde_json::to_string_pretty(ids)?).and_then(|()| fs::rename(&tmp, path));
+    if result.is_err() {
+        // A full disk or a permission error would otherwise leave one file per attempt's pid.
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(result?)
 }
 
 /// Star or unstar one id against what is on disk now, and return the merged
@@ -125,6 +129,20 @@ mod tests {
         toggle(&link, "b", true).unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
         assert_eq!(load(&target).len(), 2);
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory in the way makes the final rename fail.
+        let p = dir.path().join("bookmarks.json");
+        fs::create_dir(&p).unwrap();
+        assert!(save(&p, &["a".to_string()].into()).is_err());
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, ["bookmarks.json"], "temp file left behind");
     }
 
     #[test]

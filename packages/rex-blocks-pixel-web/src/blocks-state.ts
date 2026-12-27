@@ -99,6 +99,13 @@ const browserTransport: BlocksTransport = {
   },
 };
 
+/** Valid JSON is not enough: `null` or `{}` would reach the list and throw while rendering. */
+function isSnapshot(value: unknown): value is BlocksSnapshot {
+  return (
+    typeof value === "object" && value !== null && Array.isArray((value as BlocksSnapshot).blocks)
+  );
+}
+
 /** Load the snapshot, then follow the event stream. Returns the function that stops both. */
 export function watchBlocks(
   token: string | null,
@@ -116,7 +123,9 @@ export function watchBlocks(
     .fetch("/api/blocks", { headers })
     .then(async (res) => {
       if (!res.ok) throw new Error(`Failed to load blocks (${res.status})`);
-      return (await res.json()) as BlocksSnapshot;
+      const data: unknown = await res.json();
+      if (!isSnapshot(data)) throw new Error("Unexpected response from /api/blocks");
+      return data;
     })
     .then((data) => {
       if (!closed && !live) onSnapshot(data);
@@ -130,12 +139,13 @@ export function watchBlocks(
   );
   events.onmessage = (ev) => {
     if (closed) return;
-    let next: BlocksSnapshot;
+    let next: unknown;
     try {
-      next = JSON.parse(ev.data) as BlocksSnapshot;
+      next = JSON.parse(ev.data);
     } catch {
       return; // ignore malformed event frames
     }
+    if (!isSnapshot(next)) return;
     live = true;
     onSnapshot(next);
   };

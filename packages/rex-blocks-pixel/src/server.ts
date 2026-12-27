@@ -119,8 +119,6 @@ export async function startBlocksServer(options: BlocksServerOptions): Promise<B
     }
   };
 
-  const watcher = new LedgerWatcher(options.ledgerPath, refresh, pollMs);
-
   function isApiAuthorized(
     req: Request,
     url: URL,
@@ -281,6 +279,16 @@ export async function startBlocksServer(options: BlocksServerOptions): Promise<B
       });
     },
   });
+
+  // After the bind: a port in use makes `Bun.serve` throw, and a watcher already
+  // started by then would keep its timers (and the process) alive.
+  let watcher: LedgerWatcher;
+  try {
+    watcher = new LedgerWatcher(options.ledgerPath, refresh, pollMs);
+  } catch (err) {
+    server.stop(true);
+    throw err;
+  }
 
   const port = server.port ?? 0;
   cookieName = `rex_panel_${port}`;
