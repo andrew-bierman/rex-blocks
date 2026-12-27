@@ -402,6 +402,8 @@ export function readLedgerSnapshot(
 
 export class LedgerWatcher {
   private watcher: fs.FSWatcher | null = null;
+  private watchTarget: string | null = null;
+  private watchIno: number | bigint | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
@@ -416,10 +418,23 @@ export class LedgerWatcher {
     this.startWatch();
     this.pollTimer = setInterval(() => {
       if (this.closed) return;
-      // A failed or lost watch (inotify limit, directory removed) is retried here.
-      if (!this.watcher) this.startWatch();
+      // A failed or lost watch (inotify limit, directory removed, or replaced between ticks) is retried here.
+      if (!this.watcher || this.isWatchStale()) {
+        this.stopWatch();
+        this.startWatch();
+      }
       this.onChange();
     }, pollMs);
+  }
+
+  private isWatchStale(): boolean {
+    if (!this.watchTarget) return true;
+    try {
+      const stat = fs.statSync(this.watchTarget);
+      return this.watchIno !== null && stat.ino !== this.watchIno;
+    } catch {
+      return true;
+    }
   }
 
   private startWatch(): void {
@@ -460,9 +475,19 @@ export class LedgerWatcher {
       // kills the process when nothing listens. The poll timer carries on.
       watcher.on("error", () => {
         watcher.close();
-        if (this.watcher === watcher) this.watcher = null;
+        if (this.watcher === watcher) {
+          this.watcher = null;
+          this.watchTarget = null;
+          this.watchIno = null;
+        }
       });
       this.watcher = watcher;
+      this.watchTarget = target;
+      try {
+        this.watchIno = fs.statSync(target).ino;
+      } catch {
+        this.watchIno = null;
+      }
     } catch {
       // Fall back to polling if fs.watch fails on missing/transient path
     }
@@ -471,6 +496,8 @@ export class LedgerWatcher {
   private stopWatch(): void {
     this.watcher?.close();
     this.watcher = null;
+    this.watchTarget = null;
+    this.watchIno = null;
   }
 
   close(): void {
