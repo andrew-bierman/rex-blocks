@@ -402,9 +402,13 @@ export function readLedgerSnapshot(
 
 export class LedgerWatcher {
   private watcher: fs.FSWatcher | null = null;
+  private watchTarget: string | null = null;
+  private watchIno: number | bigint | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private debounceTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  /** A `rename` event arrived: the watched file or directory may no longer be the one at the path. */
+  private renamed = false;
 
   constructor(
     private readonly ledgerPath: string,
@@ -413,40 +417,87 @@ export class LedgerWatcher {
   ) {
     this.startWatch();
     this.pollTimer = setInterval(() => {
-      if (!this.closed) this.onChange();
+      if (this.closed) return;
+      // A failed or lost watch (inotify limit, directory removed, or replaced between ticks) is retried here.
+      if (!this.watcher || this.isWatchStale()) {
+        this.stopWatch();
+        this.startWatch();
+      }
+      this.onChange();
     }, pollMs);
   }
 
+  private isWatchStale(): boolean {
+    if (!this.watchTarget) return true;
+    try {
+      const stat = fs.statSync(this.watchTarget);
+      return this.watchIno !== null && stat.ino !== this.watchIno;
+    } catch {
+      return true;
+    }
+  }
+
   private startWatch(): void {
-    const resolution = resolveLedgerFiles(this.ledgerPath);
-    const target =
-      resolution.mode === "file" && fs.existsSync(this.ledgerPath)
-        ? this.ledgerPath
-        : fs.existsSync(resolution.watchDir)
-          ? resolution.watchDir
-          : null;
+    let target: string | null = null;
+    try {
+      const resolution = resolveLedgerFiles(this.ledgerPath);
+      target =
+        resolution.mode === "file" && fs.existsSync(this.ledgerPath)
+          ? this.ledgerPath
+          : fs.existsSync(resolution.watchDir)
+            ? resolution.watchDir
+            : null;
+    } catch {
+      // The directory vanished or became unreadable while looking; the poll retries.
+    }
 
     if (!target) return;
 
     try {
-      const watcher = fs.watch(target, () => {
+      const watcher = fs.watch(target, (eventType) => {
         if (this.closed) return;
+        if (eventType === "rename") this.renamed = true;
         if (this.debounceTimer) clearTimeout(this.debounceTimer);
         this.debounceTimer = setTimeout(() => {
           this.debounceTimer = null;
-          if (!this.closed) this.onChange();
+          if (this.closed) return;
+          // A watch follows the inode, not the path: after a replace or a delete and
+          // recreate it would never fire again. Watch the path afresh before reading.
+          if (this.renamed) {
+            this.renamed = false;
+            this.stopWatch();
+            this.startWatch();
+          }
+          this.onChange();
         }, 25);
       });
       // inotify limits or a removed directory arrive as an `error` event, which
       // kills the process when nothing listens. The poll timer carries on.
       watcher.on("error", () => {
         watcher.close();
-        if (this.watcher === watcher) this.watcher = null;
+        if (this.watcher === watcher) {
+          this.watcher = null;
+          this.watchTarget = null;
+          this.watchIno = null;
+        }
       });
       this.watcher = watcher;
+      this.watchTarget = target;
+      try {
+        this.watchIno = fs.statSync(target).ino;
+      } catch {
+        this.watchIno = null;
+      }
     } catch {
       // Fall back to polling if fs.watch fails on missing/transient path
     }
+  }
+
+  private stopWatch(): void {
+    this.watcher?.close();
+    this.watcher = null;
+    this.watchTarget = null;
+    this.watchIno = null;
   }
 
   close(): void {
@@ -459,9 +510,6 @@ export class LedgerWatcher {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
-    if (this.watcher) {
-      this.watcher.close();
-      this.watcher = null;
-    }
+    this.stopWatch();
   }
 }

@@ -148,6 +148,22 @@ describe("watchBlocks", () => {
     expect(w.seen).toEqual([2]);
   });
 
+  test("frames and responses that are JSON but not a snapshot are ignored", async () => {
+    const w = start();
+    for (const data of ["null", "42", '"x"', "[]", "{}", '{"blocks":null}']) {
+      w.stream.onmessage?.({ data });
+    }
+    expect(w.seen).toEqual([]);
+    w.stream.onmessage?.({ data: JSON.stringify(snap(3)) });
+    expect(w.seen).toEqual([3]);
+
+    const bad = start();
+    bad.answer(Response.json({}));
+    await settle();
+    expect(bad.seen).toEqual([]);
+    expect(bad.errors).toEqual(["Unexpected response from /api/blocks"]);
+  });
+
   test("a failed first load is no error once events arrive", async () => {
     const w = start();
     w.stream.onmessage?.({ data: JSON.stringify(snap(2)) });
