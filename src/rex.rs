@@ -659,6 +659,50 @@ echo 'no such block; flags: --trim, --unwrap' >&2; exit 1"#,
         assert_eq!(calls.lines().count(), 1, "{calls}");
     }
 
+    /// A pane 18 columns wide, as `rex capture` shows it: once the command is typed,
+    /// its line is whole only in a capture with `--unwrap`.
+    #[cfg(unix)]
+    const NARROW_PANE: &str = r#"d=${0%/*}
+case "$1" in
+capture)
+  if [ ! -e "$d/typed" ]; then echo '$ '
+  else
+    case "$*" in
+    *--unwrap) echo '$ echo aaaaaaaaaa bbbbbbbbbb' ;;
+    *) printf '%s\n' '$ echo aaaaaaaaaa' 'bbbbbbbbbb' ;;
+    esac
+  fi ;;
+*) case "$*" in *aaaaaaaaaa*) : > "$d/typed" ;; esac ;;
+esac"#;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_command_wider_than_the_pane_is_staged_from_an_unwrapped_capture() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, calls) = scripted(dir.path(), NARROW_PANE);
+        r.stage("block:1", "echo aaaaaaaaaa bbbbbbbbbb").unwrap();
+        let calls = std::fs::read_to_string(calls).unwrap();
+        let calls: Vec<&str> = calls.lines().collect();
+        // Clear, read the empty prompt, type, read the line back. Nothing is cleared after.
+        assert_eq!(calls.len(), 4, "{calls:?}");
+        assert!(calls[3].ends_with("--unwrap"), "{calls:?}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_wrapped_command_is_refused_and_cleared_when_rex_cannot_unwrap() {
+        let dir = tempfile::tempdir().unwrap();
+        let deny = r#"case "$*" in *--unwrap) echo 'unknown flag: --unwrap' >&2; exit 2 ;; esac"#;
+        let (r, calls) = scripted(dir.path(), &format!("{deny}\n{NARROW_PANE}"));
+        let e = r.stage("block:1", "echo aaaaaaaaaa bbbbbbbbbb").unwrap_err();
+        assert!(e.to_string().contains("did not read back"), "{e}");
+        let calls = std::fs::read_to_string(calls).unwrap();
+        let calls: Vec<&str> = calls.lines().collect();
+        // Clear, refused capture, capture, type, capture of the wrapped rows, clear.
+        assert_eq!(calls.len(), 6, "{calls:?}");
+        assert_eq!(calls[5], calls[0], "the line was not cleared: {calls:?}");
+    }
+
     #[test]
     #[cfg(unix)]
     fn control_characters_are_refused_before_anything_is_written() {
