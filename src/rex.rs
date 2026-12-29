@@ -463,6 +463,15 @@ mod tests {
     }
 
     #[test]
+    fn a_long_command_on_one_joined_line_matches() {
+        let cmd = format!("echo {}", "x".repeat(195));
+        assert_eq!(cmd.len(), 200);
+        assert!(typed_matches("~/a $", &format!("~/a $ {cmd}"), &cmd));
+        // Not joined, the last screen line holds only the end of the command.
+        assert!(!typed_matches("~/a $", &cmd[160..], &cmd));
+    }
+
+    #[test]
     fn blank_must_be_an_empty_prompt() {
         assert!(looks_like_empty_prompt("~/a $"));
         assert!(looks_like_empty_prompt("user@h ~/a % "));
@@ -576,6 +585,78 @@ mod tests {
             session: "session:1".into(),
             unwrap: AtomicBool::new(true),
         }
+    }
+
+    /// A `Rex` whose "rex" is a script that logs its arguments, one line per call,
+    /// to the returned file and then runs `body`.
+    #[cfg(unix)]
+    fn scripted(dir: &Path, body: &str) -> (Rex, PathBuf) {
+        let (bin, calls) = (dir.join("rex"), dir.join("calls"));
+        install(&bin);
+        let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\n{body}\n", calls.display());
+        std::fs::write(&bin, script).unwrap();
+        (fake(&bin.to_string_lossy()), calls)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn only_a_text_capture_is_unwrapped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, calls) = scripted(dir.path(), "echo screen");
+        for format in ["text", "vt", "html"] {
+            assert_eq!(r.capture("block:1", format).unwrap(), "screen\n");
+        }
+        assert_eq!(
+            std::fs::read_to_string(calls).unwrap(),
+            "capture -s session:1 -b block:1 --format text --trim --unwrap\n\
+             capture -s session:1 -b block:1 --format vt --trim\n\
+             capture -s session:1 -b block:1 --format html --trim\n"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_rex_without_unwrap_is_asked_once_more_and_then_remembered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, calls) = scripted(
+            dir.path(),
+            r#"case "$*" in *--unwrap*) echo 'unknown flag: --unwrap' >&2; exit 2 ;; esac
+echo screen"#,
+        );
+        assert_eq!(r.capture("block:1", "text").unwrap(), "screen\n");
+        assert_eq!(r.capture("block:1", "text").unwrap(), "screen\n");
+        let calls = std::fs::read_to_string(calls).unwrap();
+        let unwrapped: Vec<bool> = calls.lines().map(|l| l.ends_with("--unwrap")).collect();
+        assert_eq!(unwrapped, [true, false, false], "{calls}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_failure_that_only_mentions_unwrap_does_not_turn_it_off() {
+        // The first two calls fail with a usage text that lists the flag.
+        let dir = tempfile::tempdir().unwrap();
+        let (r, calls) = scripted(
+            dir.path(),
+            r#"[ "$(wc -l < "${0%/*}/calls")" -gt 2 ] && { echo screen; exit 0; }
+echo 'no such block; flags: --trim, --unwrap' >&2; exit 1"#,
+        );
+        let e = r.capture("block:1", "text").unwrap_err();
+        assert!(e.to_string().contains("no such block"), "{e}");
+        assert_eq!(r.capture("block:1", "text").unwrap(), "screen\n");
+        let calls = std::fs::read_to_string(calls).unwrap();
+        let unwrapped: Vec<bool> = calls.lines().map(|l| l.ends_with("--unwrap")).collect();
+        assert_eq!(unwrapped, [true, false, true], "{calls}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn any_other_capture_failure_is_returned_without_a_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let (r, calls) = scripted(dir.path(), "echo boom >&2; exit 1");
+        let e = r.capture("block:1", "text").unwrap_err();
+        assert!(e.to_string().contains("boom"), "{e}");
+        let calls = std::fs::read_to_string(calls).unwrap();
+        assert_eq!(calls.lines().count(), 1, "{calls}");
     }
 
     #[test]
