@@ -220,4 +220,116 @@ mod tests {
         assert!(e.to_string().contains("no answer"), "{e}");
         assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
     }
+
+    #[cfg(unix)]
+    fn install(dir: &Path, name: &str, mode: u32) {
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(mode))
+            .unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn wl_copy_is_preferred_wherever_it_is_on_path() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        install(a.path(), "xclip", 0o755);
+        install(b.path(), "wl-copy", 0o755);
+        let path = env::join_paths([a.path(), b.path()]).unwrap();
+        let tool = find_tool(&path, HOST_TOOLS).unwrap();
+        assert_eq!(tool.0, "wl-copy");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn tool_lookup_skips_files_that_cannot_run() {
+        let dir = tempfile::tempdir().unwrap();
+        install(dir.path(), "wl-copy", 0o644);
+        assert_eq!(find_tool(dir.path().as_os_str(), HOST_TOOLS), None);
+        install(dir.path(), "xclip", 0o755);
+        assert_eq!(
+            find_tool(dir.path().as_os_str(), HOST_TOOLS),
+            Some(("xclip", &["-selection", "clipboard"][..]))
+        );
+        // A directory has execute bits too.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("wl-copy")).unwrap();
+        assert_eq!(find_tool(dir.path().as_os_str(), HOST_TOOLS), None);
+    }
+
+    #[test]
+    fn tool_lookup_finds_nothing_on_an_empty_path() {
+        assert_eq!(find_tool(OsStr::new(""), HOST_TOOLS), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn oversize_text_goes_to_the_host_tool_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = dir.path().join("payload");
+        let args = ["-c", r#"cat > "$1""#, "sh", payload.to_str().unwrap()];
+        // Not one repeated byte, so lost or reordered chunks would show.
+        let text: String = (0..MAX_BYTES).map(|n| format!("{n}\n")).collect();
+        let mut sink = Vec::new();
+        let status = copy_with(&text, &mut sink, true, Some(("sh", &args[..]))).unwrap();
+        assert!(sink.is_empty());
+        assert!(std::fs::read(&payload).unwrap() == text.as_bytes());
+        assert_eq!(
+            status,
+            format!("copied {} bytes with sh (too large for OSC 52)", text.len())
+        );
+    }
+
+    #[test]
+    fn oversize_text_without_a_host_tool_is_refused_and_names_the_option() {
+        let text = "x".repeat(MAX_BYTES + 1);
+        for enabled in [false, true] {
+            let mut sink = Vec::new();
+            let e = copy_with(&text, &mut sink, enabled, None).unwrap_err();
+            let e = e.to_string();
+            assert!(e.contains("--wl-copy"), "{e}");
+            assert!(e.contains("wl_copy = true"), "{e}");
+            assert_eq!(e.contains("no host clipboard tool"), enabled, "{e}");
+            assert!(sink.is_empty());
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn normal_copy_sends_osc52_and_runs_the_host_tool_with_its_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let (payload, seen) = (dir.path().join("payload"), dir.path().join("args"));
+        // Stands in for xclip: the arguments after the two files are the tool's own.
+        let args = [
+            "-c",
+            r#"cat > "$1"; out=$2; shift 2; printf '%s\n' "$@" > "$out""#,
+            "sh",
+            payload.to_str().unwrap(),
+            seen.to_str().unwrap(),
+            "-selection",
+            "clipboard",
+        ];
+        let mut sink = Vec::new();
+        let status = copy_with("hi", &mut sink, true, Some(("sh", &args[..]))).unwrap();
+        assert_eq!(sink, osc52("hi"));
+        assert_eq!(std::fs::read_to_string(&payload).unwrap(), "hi");
+        assert_eq!(
+            std::fs::read_to_string(&seen).unwrap(),
+            "-selection\nclipboard\n"
+        );
+        assert!(status.contains("via OSC 52"), "{status}");
+        assert!(status.ends_with(" + sh"), "{status}");
+    }
+
+    #[test]
+    fn normal_copy_without_a_host_tool_still_succeeds() {
+        let mut sink = Vec::new();
+        let status = copy_with("hi", &mut sink, true, None).unwrap();
+        assert_eq!(sink, osc52("hi"));
+        assert!(status.contains("via OSC 52"), "{status}");
+        assert!(status.ends_with("clipboard tool found)"), "{status}");
+
+        let status = copy_with("hi", &mut sink, false, None).unwrap();
+        assert!(!status.contains("host clipboard tool"), "{status}");
+    }
 }
