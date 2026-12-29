@@ -132,6 +132,33 @@ wait_origin -x 'rerun-exact' || fail "re-run with partial input did not run the 
 OUT=$(rex capture -s "$S" -b "$O" --trim)
 grep -q 'PARTIAL' <<<"$OUT" && fail "partial input leaked into the re-run command"
 
+# A command longer than the pane is wide wraps on the screen. The live capture must still find
+# it, and re-run must read it back as one line. A Rex without `capture --unwrap` can do neither.
+if grep -q -- --unwrap <<<"$(rex capture --help 2>&1 || true)"; then
+  # The marker is computed, so only output holds `wrapped-42-done`, never the command itself.
+  LONG=": wrap-pad$(printf ' pad%03d' $(seq 1 30)); echo wrapped-\$((40+2))-done"
+  rex send -s "$S" -b "$O" "$LONG"; rex send-key -s "$S" -b "$O" enter
+  wait_origin -x 'wrapped-42-done' || fail "long command did not run in the origin pane"
+  grep -qF -- "$LONG" <<<"$(rex capture -s "$S" -b "$O" --trim)" && fail "the long command did not wrap, so this checks nothing"
+  append_entry "$LONG"
+  wait_screen "wrap-pad" || fail "long entry not listed"
+  key G; key Enter
+  wait_screen "live capture (heuristic" || fail "no live capture for a wrapped command"
+  wait_screen "wrapped-42-done" || fail "live capture of a wrapped command lacks its output: $(screen)"
+  grep -q "command not found" <<<"$(screen)" && fail "wrapped command not found in the live capture"
+  key r; wait_screen "Re-run" || fail "no confirm prompt for a wrapped command"; key y
+  RUNS=0
+  for _ in $(seq 1 40); do
+    RUNS=$(rex capture -s "$S" -b "$O" --trim | grep -cx 'wrapped-42-done' || true)
+    if [ "$RUNS" -ge 2 ]; then break; fi
+    sleep 0.25
+  done
+  [ "$RUNS" -ge 2 ] || fail "wrapped command was not re-run: $(screen)"
+  key Escape
+else
+  echo "SKIP wrapped command: this rex capture has no --unwrap"
+fi
+
 # Busy refusal: a foreground program owns the pane, so re-run must refuse.
 append_entry "echo busy-should-not-run"
 wait_screen "echo busy-should-not-run" || fail "busy entry not listed"
