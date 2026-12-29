@@ -694,7 +694,9 @@ esac"#;
         let dir = tempfile::tempdir().unwrap();
         let deny = r#"case "$*" in *--unwrap) echo 'unknown flag: --unwrap' >&2; exit 2 ;; esac"#;
         let (r, calls) = scripted(dir.path(), &format!("{deny}\n{NARROW_PANE}"));
-        let e = r.stage("block:1", "echo aaaaaaaaaa bbbbbbbbbb").unwrap_err();
+        let e = r
+            .stage("block:1", "echo aaaaaaaaaa bbbbbbbbbb")
+            .unwrap_err();
         assert!(e.to_string().contains("did not read back"), "{e}");
         let calls = std::fs::read_to_string(calls).unwrap();
         let calls: Vec<&str> = calls.lines().collect();
