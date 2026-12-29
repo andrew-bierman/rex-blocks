@@ -616,9 +616,11 @@ impl Ledger {
         };
         if self.seen.is_empty() {
             let mut budget = self.init_cap;
+            let mut tailed = Vec::new();
             for p in files.iter().rev().take(self.max_files) {
                 // With no budget left a file is still tailed, from its end.
                 self.tails.push(Tailer::with_cap(p, budget));
+                tailed.push(p.clone());
                 // A file that cannot be opened will not use any of the budget.
                 let size = File::open(p)
                     .and_then(|f| f.metadata())
@@ -627,16 +629,21 @@ impl Ledger {
             }
             self.tails.reverse();
             self.older_not_loaded = self.tails.len() < files.len();
+            // Only the tailed files are seen: an older file beyond the initial
+            // window is picked up by the next poll, not ignored forever.
+            self.seen.extend(tailed);
         } else {
-            for p in files.iter().rev().take(self.max_files) {
+            // Every file, not just the newest few: a file created late with an
+            // older date (a shell in another time zone) is not among them.
+            // Once tailed, a file stays tailed: rows keep arriving in it.
+            for p in &files {
                 if !self.seen.contains(p) {
                     self.tails.push(Tailer::new(p));
                 }
             }
             self.tails.sort_by(|a, b| a.path.cmp(&b.path));
+            self.seen.extend(files);
         }
-        self.seen.extend(files);
-
         let mut out = Vec::new();
         let (mut sources, mut failed, mut error) = (0, 0, None);
         for t in &mut self.tails {
@@ -662,10 +669,6 @@ impl Ledger {
             return Err(e);
         }
         self.unreadable = failed;
-        let excess = self.tails.len().saturating_sub(self.max_files);
-        for t in self.tails.drain(..excess) {
-            self.retired.add(t.stats);
-        }
         Ok(out)
     }
 }
@@ -1213,6 +1216,68 @@ mod tests {
         .unwrap();
         let cmds: Vec<_> = l.poll().unwrap().into_iter().map(|e| e.cmd).collect();
         assert_eq!(cmds, ["two", "three"]);
+    }
+
+    #[test]
+    fn a_file_created_late_with_an_older_date_is_still_tailed() {
+        // A shell in another time zone opens yesterday's file after today's
+        // three newest files already exist. It is not among the newest three,
+        // so a poll that only looks at the newest few would never tail it.
+        let dir = tempfile::tempdir().unwrap();
+        for day in ["2026-12-22", "2026-12-23", "2026-12-24"] {
+            fs::write(
+                dir.path().join(format!("{day}.jsonl")),
+                format!("{}\n", line("seed", "b", 1.0)),
+            )
+            .unwrap();
+        }
+        let mut l = Ledger::new(dir.path());
+        assert_eq!(l.poll().unwrap().len(), 3);
+        fs::write(
+            dir.path().join("2026-12-21.jsonl"),
+            format!("{}\n", line("late", "b", 2.0)),
+        )
+        .unwrap();
+        let got: Vec<_> = l.poll().unwrap().into_iter().map(|e| e.cmd).collect();
+        assert_eq!(got, ["late"], "older file created after the newest three");
+        // And it keeps being tailed, not just read once.
+        let mut f = File::options()
+            .append(true)
+            .open(dir.path().join("2026-12-21.jsonl"))
+            .unwrap();
+        writeln!(f, "{}", line("later", "b", 3.0)).unwrap();
+        assert_eq!(l.poll().unwrap()[0].cmd, "later");
+    }
+
+    #[test]
+    fn an_older_file_beyond_the_initial_window_is_picked_up_next_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        for day in ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"] {
+            fs::write(
+                dir.path().join(format!("{day}.jsonl")),
+                format!("{}\n", line("seed", "b", 1.0)),
+            )
+            .unwrap();
+        }
+        let mut l = Ledger::new(dir.path());
+        assert_eq!(
+            l.poll().unwrap().len(),
+            3,
+            "only the newest three load first"
+        );
+        assert!(l.older_not_loaded());
+        let mut f = File::options()
+            .append(true)
+            .open(dir.path().join("2026-12-21.jsonl"))
+            .unwrap();
+        writeln!(f, "{}", line("late", "b", 2.0)).unwrap();
+        let got: Vec<_> = l.poll().unwrap().into_iter().map(|e| e.cmd).collect();
+        // The fourth file is read once, so its earlier row arrives with the append.
+        assert_eq!(
+            got,
+            ["seed", "late"],
+            "the fourth file is tailed, not ignored forever"
+        );
     }
 
     #[test]
