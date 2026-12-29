@@ -17,9 +17,17 @@ on:
 permissions:
   contents: read
 
+# The event is in the group so a run started by hand on main, whose macOS job
+# can queue for hours, does not hold back the run a merge is waiting for.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  # Linux, because hosted macOS runners can queue for hours and this gates PRs and tags.
   pixel-ui:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
 
@@ -28,7 +36,7 @@ jobs:
           bun-version: latest
 
       - name: Install LuaJIT for Lua unit tests
-        run: brew install luajit
+        run: sudo apt-get update && sudo apt-get install -y luajit
 
       - name: Build and test rex-blocks-pixel-web
         working-directory: packages/rex-blocks-pixel-web
@@ -48,15 +56,38 @@ jobs:
       - name: Run Lua unit tests
         run: luajit tests/lua_unit.lua
 
-      - name: Upload rex-blocks-pixel-darwin-arm64 binary
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+  package-darwin-arm64:
+    needs: pixel-ui
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Build rex-blocks-pixel-web
+        working-directory: packages/rex-blocks-pixel-web
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+
+      - name: Compile and test rex-blocks-pixel
+        working-directory: packages/rex-blocks-pixel
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          bun run build
+          bun test
+
+      - name: Collect the rex-blocks-pixel-darwin-arm64 files
         # `open` loads pixel-app.js from beside the binary.
         run: |
           mkdir rex-blocks-pixel-darwin-arm64
           cp packages/rex-blocks-pixel/dist/rex-blocks-pixel packages/rex-blocks-pixel/dist/pixel-app.js rex-blocks-pixel-darwin-arm64/
 
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
         with:
           name: rex-blocks-pixel-darwin-arm64
           path: rex-blocks-pixel-darwin-arm64
