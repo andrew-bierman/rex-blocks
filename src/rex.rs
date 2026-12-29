@@ -9,6 +9,7 @@ use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,6 +20,8 @@ use serde_json::{Value, json};
 pub struct Rex {
     bin: String,
     session: String,
+    /// Whether `rex capture` takes `--unwrap`. Assumed until it refuses the flag.
+    unwrap: AtomicBool,
 }
 
 /// Resolve a bare executable name (e.g. `rex`) under minimal launchd/systemd
@@ -101,7 +104,11 @@ impl Rex {
     pub fn new(bin: String, session: String) -> Self {
         // An exported but empty $REX_BLOCKS_REX means "not set".
         let bin = resolve_rex_bin(if bin.is_empty() { "rex" } else { &bin });
-        Rex { bin, session }
+        Rex {
+            bin,
+            session,
+            unwrap: AtomicBool::new(true),
+        }
     }
 
     fn run(&self, args: &[&str]) -> Result<String> {
@@ -178,8 +185,14 @@ impl Rex {
 
     /// `rex capture --format text|vt|html`: screen plus scrollback (~64 MiB,
     /// alternate screen excluded). No per-command boundaries.
+    ///
+    /// Text is read with `--unwrap`, which joins soft-wrapped lines: the slicer and
+    /// the prompt read-back compare whole lines, and a command longer than the pane
+    /// is wide would match neither. A Rex without the flag is asked again without
+    /// it, and wrapped commands stay unmatched there. vt and html are copied as the
+    /// pane shows them.
     pub fn capture(&self, block: &str, format: &str) -> Result<String> {
-        self.run(&[
+        let mut args: Vec<&str> = vec![
             "capture",
             "-s",
             &self.session,
@@ -188,7 +201,23 @@ impl Rex {
             "--format",
             format,
             "--trim",
-        ])
+        ];
+        if format != "text" || !self.unwrap.load(Ordering::Relaxed) {
+            return self.run(&args);
+        }
+        args.push("--unwrap");
+        match self.run(&args) {
+            // Only a refusal of the flag: any other failure must reach the caller as it is.
+            Err(e) if e.to_string().contains("unwrap") => {
+                args.pop();
+                let screen = self.run(&args)?;
+                // Remembered only now: an unrelated failure may print the usage text,
+                // which names the flag too, and must not turn it off for good.
+                self.unwrap.store(false, Ordering::Relaxed);
+                Ok(screen)
+            }
+            result => result,
+        }
     }
 
     /// `rex focus -s SESSION BLOCK` (positional; `-b` is not accepted).
@@ -246,7 +275,8 @@ impl Rex {
     /// clear the line (ctrl+e, ctrl+u: readline/zsh emacs bindings), type the
     /// command WITHOUT Enter, read the prompt line back, and only press Enter
     /// when it is exactly the empty prompt plus the command. Anything else
-    /// (vi mode, wrapped line, right-side prompt) clears the line and refuses.
+    /// (vi mode, right-side prompt, or a wrapped line when this Rex cannot unwrap
+    /// captures) clears the line and refuses.
     pub fn rerun(&self, block: &str, cmd: &str) -> Result<()> {
         if cmd.trim().is_empty() {
             bail!("not re-running: command is empty");
@@ -268,7 +298,8 @@ impl Rex {
         self.stage(block, cmd)
     }
 
-    /// Clear the line, check it is an empty prompt, type `cmd`, verify it.
+    /// Clear the line, check it is an empty prompt, type `cmd`, verify it. A command
+    /// that wraps reads back as one line, unless this Rex cannot unwrap (see `capture`).
     fn stage(&self, block: &str, cmd: &str) -> Result<()> {
         const CLEAR: &str = "\u{5}\u{15}";
         // Callers check this too, but the bytes are written raw: a newline would
@@ -343,7 +374,8 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time for the shell to echo what was written before the screen is read.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
 
-/// `typed` is `blank` (the empty prompt line) followed by exactly `cmd`.
+/// `typed` is `blank` (the empty prompt line) followed by exactly `cmd`. A wrapped
+/// command matches only when the capture joined its lines (see `Rex::capture`).
 pub fn typed_matches(blank: &str, typed: &str, cmd: &str) -> bool {
     let cmd = cmd.trim_end();
     !cmd.is_empty()
@@ -425,7 +457,7 @@ mod tests {
             "~/a $ echo PARTIAL echo hi",
             "echo hi"
         ));
-        // a prompt that moved or a wrapped line does not match either
+        // a prompt that moved or a wrapped line that was not joined does not match either
         assert!(!typed_matches("~/a $", "hi", "echo hi"));
         assert!(!typed_matches("~/a $", "~/b $ echo hi", "echo hi"));
     }
@@ -542,6 +574,7 @@ mod tests {
         Rex {
             bin: bin.into(),
             session: "session:1".into(),
+            unwrap: AtomicBool::new(true),
         }
     }
 
