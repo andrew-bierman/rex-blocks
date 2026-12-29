@@ -64,7 +64,7 @@ fn copy_with(
     text: &str,
     out: &mut impl Write,
     tool_enabled: bool,
-    tool: Option<HostTool>,
+    tool: Option<HostTool<'_>>,
 ) -> Result<String> {
     let len = text.len();
     if len > MAX_BYTES {
