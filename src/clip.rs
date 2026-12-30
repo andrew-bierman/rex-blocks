@@ -207,7 +207,8 @@ mod tests {
         let text = "x".repeat(MAX_BYTES);
         let e = run_host_tool("false", &[], &text, HOST_TOOL_TIMEOUT).unwrap_err();
         assert!(e.to_string().contains("exited with"), "{e}");
-        assert!(run_host_tool("true", &[], "hi", HOST_TOOL_TIMEOUT).is_ok());
+        // `cat` reads its input first: a tool that exits without reading races the write.
+        assert!(run_host_tool("cat", &[], "hi", HOST_TOOL_TIMEOUT).is_ok());
     }
 
     #[test]
