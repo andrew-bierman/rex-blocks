@@ -7,7 +7,7 @@ use std::ops::Range;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use nucleo_matcher::{
     Config, Matcher, Utf32Str,
-    pattern::{CaseMatching, Normalization, Pattern},
+    pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
 
 use crate::ledger::{Actor, Entry};
@@ -75,6 +75,90 @@ pub struct Filters {
 
 /// Most entries kept in memory; the oldest are dropped past this.
 pub const MAX_ENTRIES: usize = 20_000;
+
+/// A parsed search query. For plain ASCII patterns over an ASCII command and
+/// cwd, an O(n) subsequence check is exactly nucleo's fuzzy match and skips its
+/// scoring matrix; everything else falls back to `Pattern::score`.
+struct Query {
+    pattern: Pattern,
+    ascii: Option<Vec<AsciiAtom>>,
+}
+
+struct AsciiAtom {
+    needle: Vec<u8>,
+    case_sensitive: bool,
+}
+
+impl Query {
+    fn new(raw: &str) -> Self {
+        let pattern = Pattern::parse(raw, CaseMatching::Smart, Normalization::Smart);
+        let ascii = pattern
+            .atoms
+            .iter()
+            .map(|atom| {
+                if atom.negative || atom.kind != AtomKind::Fuzzy {
+                    return None;
+                }
+                let Utf32Str::Ascii(bytes) = atom.needle_text() else {
+                    return None;
+                };
+                Some(AsciiAtom {
+                    case_sensitive: bytes.iter().any(u8::is_ascii_uppercase),
+                    needle: bytes.to_vec(),
+                })
+            })
+            .collect();
+        Query { pattern, ascii }
+    }
+
+    fn matches(&self, e: &Entry, matcher: &mut Matcher, buf: &mut Vec<char>) -> bool {
+        self.matches_text(&e.cmd, e.cwd.as_deref(), matcher, buf)
+    }
+
+    fn matches_text(
+        &self,
+        cmd: &str,
+        cwd: Option<&str>,
+        matcher: &mut Matcher,
+        buf: &mut Vec<char>,
+    ) -> bool {
+        let cwd = cwd.unwrap_or("");
+        if let Some(atoms) = &self.ascii
+            && cmd.is_ascii()
+            && cwd.is_ascii()
+        {
+            return atoms.iter().all(|atom| atom.matches(cmd, cwd));
+        }
+        let hay = format!("{cmd} {cwd}");
+        self.pattern
+            .score(Utf32Str::new(&hay, buf), matcher)
+            .is_some()
+    }
+}
+
+impl AsciiAtom {
+    fn matches(&self, cmd: &str, cwd: &str) -> bool {
+        if self.needle.is_empty() {
+            return true;
+        }
+        let mut at = 0;
+        for b in cmd.bytes().chain([b' ']).chain(cwd.bytes()) {
+            let want = self.needle[at];
+            let hit = if self.case_sensitive {
+                b == want
+            } else {
+                b.eq_ignore_ascii_case(&want)
+            };
+            if hit {
+                at += 1;
+                if at == self.needle.len() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
 
 pub struct App {
     pub entries: Vec<Entry>,
@@ -153,8 +237,7 @@ impl App {
     }
 
     fn compute_visible(&mut self) -> Vec<usize> {
-        let pattern = (!self.query.is_empty())
-            .then(|| Pattern::parse(&self.query, CaseMatching::Smart, Normalization::Smart));
+        let query = (!self.query.is_empty()).then(|| Query::new(&self.query));
         let mut buf = Vec::new();
         let mut out = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {
@@ -167,13 +250,10 @@ impl App {
             if self.filters.bookmarked && !self.bookmarks.contains(&e.id) {
                 continue;
             }
-            if let Some(p) = &pattern {
-                let hay = format!("{} {}", e.cmd, e.cwd.as_deref().unwrap_or(""));
-                if p.score(Utf32Str::new(&hay, &mut buf), &mut self.matcher)
-                    .is_none()
-                {
-                    continue;
-                }
+            if let Some(q) = &query
+                && !q.matches(e, &mut self.matcher, &mut buf)
+            {
+                continue;
             }
             out.push(i);
         }
@@ -965,6 +1045,53 @@ mod tests {
         assert!(a.notes().is_empty());
         a.skipped = 3;
         assert_eq!(a.notes(), ["3 lines skipped"]);
+    }
+
+    #[test]
+    fn ascii_search_fast_path_agrees_with_nucleo() {
+        let mut matcher = Matcher::new(Config::DEFAULT);
+        let needles = [
+            "c",
+            "ctstblk",
+            "CT",
+            "cargo test",
+            "foo bar",
+            "\\ ",
+            "^cargo",
+            "'test",
+            "test$",
+            "!rm",
+            "café",
+            "ä",
+            " ",
+            "",
+            "zzz",
+        ];
+        let haystacks = [
+            (
+                "cargo test --package rex-blocks",
+                Some("/home/user/projects/rex-blocks"),
+            ),
+            ("CTest", None),
+            ("echo café", Some("/tmp")),
+            ("ä normalizes to a", Some("/x")),
+            ("", Some("")),
+        ];
+        for needle in needles {
+            let query = Query::new(needle);
+            for (cmd, cwd) in haystacks {
+                let mut raw = Vec::new();
+                let hay = format!("{cmd} {}", cwd.unwrap_or(""));
+                let expected = query
+                    .pattern
+                    .score(Utf32Str::new(&hay, &mut raw), &mut matcher)
+                    .is_some();
+                let mut buf = Vec::new();
+                let got = query.matches_text(cmd, cwd, &mut matcher, &mut buf);
+                assert_eq!(got, expected, "query {needle:?} against {hay:?}");
+            }
+        }
+        assert!(Query::new("ctstblk").ascii.is_some());
     }
 
     #[test]
