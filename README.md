@@ -48,7 +48,7 @@ rex config check
 curl -fsSL https://raw.githubusercontent.com/andrew-bierman/rex-blocks/main/install.sh | bash
 ```
 
-Or clone to `~/.config/rex/plugins/rex-blocks`, run `mise run install`, and load `lua/rex_blocks.lua` in `~/.config/rex/init.lua`.
+Or clone to `~/.config/rex/plugins/rex-blocks`, run `PREFIX="$HOME/.local" mise run install` (without `PREFIX` it builds into `.dev/bin`, for development), and load `lua/rex_blocks.lua` in `~/.config/rex/init.lua`.
 
 </details>
 

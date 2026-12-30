@@ -1,4 +1,5 @@
 /target
+/.dev
 /.cache
 *.log
 *.swp

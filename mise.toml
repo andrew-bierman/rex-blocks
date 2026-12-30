@@ -24,8 +24,8 @@ cargo test --locked
 """
 
 [tasks.install]
-description = "Install rex-blocks to ~/.local/bin"
-run = "cargo install --path . --locked --root ~/.local"
+description = "Install rex-blocks under .dev/bin, or under PREFIX/bin if set"
+run = 'cargo install --path . --locked --root "${PREFIX:-.dev}"'
 
 [tasks.lua-check]
 description = "Validate the Lua entrypoint with the Rex config checker"
