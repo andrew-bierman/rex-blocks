@@ -100,13 +100,13 @@ USAGE
   # Ctrl+C must reach build_failed too. The build itself still gets the signal and stops;
   # one that finished anyway installed the binary, so the new checkout is right.
   trap : INT TERM HUP
-  HOW="cd $(printf %q "$PLUGIN_DIR") && mise trust && mise install rust && mise run install"
+  HOW="cd $(printf %q "$PLUGIN_DIR") && mise trust && mise install rust && PREFIX=\"\$HOME/.local\" mise run install"
   if [ -n "${NO_BUILD:-}" ]; then
     echo "==> NO_BUILD set; to build the sidecar run: $HOW"
   elif command -v mise >/dev/null; then
     echo "==> building rex-blocks with mise (installs to ~/.local/bin)"
     # Only rust: a bare `mise install` also installs every tool in the user's own mise config.
-    (cd "$PLUGIN_DIR" && mise trust && mise install rust && mise run install) </dev/null || build_failed
+    (cd "$PLUGIN_DIR" && mise trust && mise install rust && PREFIX="$HOME/.local" mise run install) </dev/null || build_failed
   elif command -v cargo >/dev/null; then
     echo "==> building rex-blocks with cargo (installs to ~/.local/bin)"
     (cd "$PLUGIN_DIR" && cargo install --path . --locked --root "$HOME/.local") </dev/null || build_failed
