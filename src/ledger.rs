@@ -7,7 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde_json::Value;
 
@@ -503,6 +504,52 @@ impl Tailer {
     }
 }
 
+/// An older day file as it was at startup. It is not read unless it changes.
+struct Deferred {
+    len: u64,
+    ino: Option<u64>,
+    modified: Option<SystemTime>,
+}
+
+impl Deferred {
+    fn of(m: &fs::Metadata) -> Self {
+        Deferred {
+            len: m.len(),
+            ino: ino_of(m),
+            modified: m.modified().ok(),
+        }
+    }
+
+    /// A tailer for the file once it has changed: from the old end when it only
+    /// grew, else (truncated, replaced or rewritten) from the start.
+    fn promote(&self, p: &Path) -> Option<Tailer> {
+        let now = Self::of(&fs::metadata(p).ok()?);
+        if now.len == self.len && now.ino == self.ino && now.modified == self.modified {
+            return None;
+        }
+        let mut t = Tailer::new(p);
+        if now.ino == self.ino && now.len > self.len {
+            // Back to the last line start, so a row half written at startup is kept.
+            t.ino = now.ino;
+            t.offset = line_start(p, self.len).unwrap_or(self.len);
+        }
+        Some(t)
+    }
+}
+
+/// The start of the line containing byte `end`, looking back at most [`MAX_LINE`].
+fn line_start(p: &Path, end: u64) -> io::Result<u64> {
+    let from = end.saturating_sub(MAX_LINE as u64);
+    let mut f = File::open(p)?;
+    f.seek(SeekFrom::Start(from))?;
+    let mut buf = Vec::new();
+    f.take(end - from).read_to_end(&mut buf)?;
+    Ok(buf
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(end, |i| from + i as u64 + 1))
+}
+
 /// Reads a ledger: either one JSONL file, or a directory of daily files
 /// (`<dir>/commands/YYYY-MM-DD.jsonl`, or `<dir>/*.jsonl`). In directory mode
 /// the newest few files are all tailed. The hook names a file by each shell's
@@ -514,6 +561,8 @@ pub struct Ledger {
     tails: Vec<Tailer>,
     /// Every file noticed so far; one that is not here is new.
     seen: HashSet<PathBuf>,
+    /// Older files left out of the initial window, until they change.
+    deferred: HashMap<PathBuf, Deferred>,
     retired: Stats,
     older_not_loaded: bool,
     unreadable: usize,
@@ -531,6 +580,7 @@ impl Ledger {
             root: root.into(),
             tails: Vec::new(),
             seen: HashSet::new(),
+            deferred: HashMap::new(),
             retired: Stats::default(),
             older_not_loaded: false,
             unreadable: 0,
@@ -629,8 +679,12 @@ impl Ledger {
             }
             self.tails.reverse();
             self.older_not_loaded = self.tails.len() < files.len();
-            // Only the tailed files are seen: an older file beyond the initial
-            // window is picked up by the next poll, not ignored forever.
+            for p in files.iter().filter(|p| !tailed.contains(p)) {
+                if let Ok(m) = fs::metadata(p) {
+                    self.deferred.insert(p.clone(), Deferred::of(&m));
+                    self.seen.insert(p.clone());
+                }
+            }
             self.seen.extend(tailed);
         } else {
             // Every file, not just the newest few: a file created late with an
@@ -639,6 +693,9 @@ impl Ledger {
             for p in &files {
                 if !self.seen.contains(p) {
                     self.tails.push(Tailer::new(p));
+                } else if let Some(t) = self.deferred.get(p).and_then(|d| d.promote(p)) {
+                    self.deferred.remove(p);
+                    self.tails.push(t);
                 }
             }
             self.tails.sort_by(|a, b| a.path.cmp(&b.path));
@@ -688,7 +745,6 @@ fn ino_of(_: &fs::Metadata) -> Option<u64> {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::path::Path;
 
     fn line(cmd: &str, block: &str, ts: f64) -> String {
         format!(r#"{{"ts":{ts},"cmd":"{cmd}","rex_block":"{block}"}}"#)
@@ -865,6 +921,39 @@ mod tests {
             assert_eq!(l.poll().unwrap().len(), 1);
             assert_eq!(l.stats().total(), 1);
         }
+    }
+
+    #[test]
+    fn older_day_files_load_only_what_is_written_after_startup() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = |n: u32| dir.path().join(format!("{n}.jsonl"));
+        let row = |cmd: &str| format!("{}\n", line(cmd, "b", 1.0));
+        for n in 1..=4 {
+            fs::write(day(n), row(&format!("day{n}"))).unwrap();
+        }
+        // A row half written at startup.
+        let half = row("half");
+        let append = |p: &Path, text: &str| {
+            let mut f = File::options().append(true).open(p).unwrap();
+            f.write_all(text.as_bytes()).unwrap();
+        };
+        append(&day(1), &half[..5]);
+        let mut l = Ledger::with_limits(dir.path(), 2, INITIAL_CAP);
+        let cmds = |v: Vec<Entry>| v.into_iter().map(|e| e.cmd).collect::<Vec<_>>();
+        assert_eq!(cmds(l.poll().unwrap()), ["day3", "day4"]);
+        assert!(l.poll().unwrap().is_empty(), "older files stay unread");
+        assert!(l.older_not_loaded());
+
+        append(&day(1), &half[5..]);
+        assert_eq!(cmds(l.poll().unwrap()), ["half"]);
+
+        // Rewritten shorter: read again from the start.
+        fs::write(day(2), row("x")).unwrap();
+        assert_eq!(cmds(l.poll().unwrap()), ["x"]);
+
+        // Created late with an older date.
+        fs::write(day(0), row("late")).unwrap();
+        assert_eq!(cmds(l.poll().unwrap()), ["late"]);
     }
 
     #[test]
@@ -1250,7 +1339,7 @@ mod tests {
     }
 
     #[test]
-    fn an_older_file_beyond_the_initial_window_is_picked_up_next_poll() {
+    fn an_older_file_beyond_the_initial_window_is_tailed_once_it_changes() {
         let dir = tempfile::tempdir().unwrap();
         for day in ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"] {
             fs::write(
@@ -1272,10 +1361,10 @@ mod tests {
             .unwrap();
         writeln!(f, "{}", line("late", "b", 2.0)).unwrap();
         let got: Vec<_> = l.poll().unwrap().into_iter().map(|e| e.cmd).collect();
-        // The fourth file is read once, so its earlier row arrives with the append.
+        // Only the append: its history stays outside the window.
         assert_eq!(
             got,
-            ["seed", "late"],
+            ["late"],
             "the fourth file is tailed, not ignored forever"
         );
     }

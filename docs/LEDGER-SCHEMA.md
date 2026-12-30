@@ -40,7 +40,9 @@ rex-blocks takes a path, `--ledger` / `ledger =` in `setup{}`:
 In directory mode the reader loads at most the last 3 day files (and at most 8 MiB in
 total, newest first) and keeps tailing them, adding a newer file as soon as one appears. The hook names a
 file by each shell's local date, so rows can still arrive in a file that is not the newest.
-Day rollover loses nothing (tested). A file that cannot be read does not hide the others; the
+Older day files present at startup
+are not read unless they change; then only the appended rows are read (the whole file again if it
+was truncated, replaced or rewritten). Day rollover loses nothing (tested). A file that cannot be read does not hide the others; the
 header counts it. When older files or the
 head of a large file were left out, the header shows `(older history not loaded)`.
 
